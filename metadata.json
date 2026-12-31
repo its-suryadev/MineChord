@@ -1,0 +1,8 @@
+{
+  "name": "MineChord",
+  "description": "Minecraft-themed music player with broken pixel bevel bars, dynamic palettes, synced lyrics, playlists, offline downloads, and local MP3 playback.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
