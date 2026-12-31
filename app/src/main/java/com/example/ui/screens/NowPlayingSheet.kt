@@ -153,7 +153,9 @@ import com.example.ui.components.activeLyricSnippet
 import com.example.ui.components.buildWordByWordKaraokeText
 import com.example.ui.components.brokenPixelOutline
 import com.example.ui.components.capitalizeFirstLetter
+import com.example.ui.components.computeLiveLyricSync
 import com.example.ui.components.formatTimeMs
+import com.example.ui.components.rememberLivePlaybackPositionMs
 import com.example.ui.components.pixelBevelBorder
 import com.example.ui.components.pixelInsetSlot
 import com.example.ui.components.resolveArtworkModel
@@ -278,29 +280,26 @@ fun NowPlayingScreen(
         else -> false
     }
 
+    val livePositionMs = rememberLivePlaybackPositionMs(playbackState)
     val durationMs = playbackState.durationMs.coerceAtLeast(1L)
     val fraction = dragPreviewFraction
-        ?: (playbackState.positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
-    val displayedTimeMs = dragPreviewFraction?.let { (it * durationMs).toLong() } ?: playbackState.positionMs
-    val snippet = remember(lyricsState, playbackState.positionMs, showOriginalLyrics) {
-        activeLyricSnippet(lyricsState, playbackState.positionMs, showOriginal = showOriginalLyrics)
+        ?: (livePositionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+    val displayedTimeMs = dragPreviewFraction?.let { (it * durationMs).toLong() } ?: livePositionMs
+    val snippet = remember(lyricsState, displayedTimeMs, showOriginalLyrics) {
+        activeLyricSnippet(lyricsState, displayedTimeMs, showOriginal = showOriginalLyrics)
     }
-    val coverLineProgress = remember(lyricsState, playbackState.positionMs) {
+    val coverSync = remember(lyricsState, displayedTimeMs, durationMs) {
         if (lyricsState is LyricsState.Synced && lyricsState.lines.isNotEmpty()) {
-            val idx = lyricsState.lines.indexOfLast { it.timeMs <= playbackState.positionMs }.coerceAtLeast(0)
-            val current = lyricsState.lines.getOrNull(idx)
-            val next = lyricsState.lines.getOrNull(idx + 1)
-            val startMs = current?.timeMs ?: 0L
-            val durMs = ((next?.timeMs ?: (startMs + 3800L)) - startMs).coerceAtLeast(900L)
-            ((playbackState.positionMs - startMs).toFloat() / durMs.toFloat()).coerceIn(0f, 1f)
+            computeLiveLyricSync(lyricsState.lines, displayedTimeMs, durationMs)
         } else {
-            1f
+            null
         }
     }
-    val nextSnippetLine = remember(lyricsState, playbackState.positionMs, showOriginalLyrics) {
-        if (lyricsState is LyricsState.Synced && lyricsState.lines.isNotEmpty()) {
-            val idx = lyricsState.lines.indexOfLast { it.timeMs <= playbackState.positionMs }.coerceAtLeast(0)
-            val next = lyricsState.lines.getOrNull(idx + 1)
+    val coverLineProgress = coverSync?.lineProgress ?: 1f
+    val coverWaitingForIntro = coverSync?.isBeforeFirstLine == true
+    val nextSnippetLine = remember(lyricsState, coverSync?.activeIndex, showOriginalLyrics) {
+        if (lyricsState is LyricsState.Synced && lyricsState.lines.isNotEmpty() && coverSync != null) {
+            val next = lyricsState.lines.getOrNull(coverSync.activeIndex + 1)
             next?.let { if (showOriginalLyrics) it.originalText else it.text }
         } else {
             null
@@ -581,6 +580,7 @@ fun NowPlayingScreen(
                                             snippetLine = snippet?.first,
                                             nextSnippetLine = nextSnippetLine,
                                             snippetProgress = coverLineProgress,
+                                            snippetWaiting = coverWaitingForIntro,
                                             artworkModifier = artworkModifier,
                                             onSwipeNext = triggerNext,
                                             onSwipePrev = triggerPrev,
@@ -632,7 +632,8 @@ fun NowPlayingScreen(
                                     ) {
                                         InlineSyncedLyricsColumn(
                                             lyricsState = lyricsState,
-                                            positionMs = playbackState.positionMs,
+                                            positionMs = displayedTimeMs,
+                                            durationMs = durationMs,
                                             hasOriginalHindi = hasOriginalHindi,
                                             showOriginalLyrics = showOriginalLyrics,
                                             onToggleLanguage = { showOriginalLyrics = !showOriginalLyrics },
@@ -674,6 +675,7 @@ fun NowPlayingScreen(
                                                 snippetLine = snippet?.first,
                                                 nextSnippetLine = nextSnippetLine,
                                                 snippetProgress = coverLineProgress,
+                                                snippetWaiting = coverWaitingForIntro,
                                                 cardModifier = Modifier.size(heroArtSize),
                                                 artworkModifier = artworkModifier,
                                                 onSwipeNext = triggerNext,
@@ -732,6 +734,7 @@ fun NowPlayingScreen(
                                                 snippetLine = snippet?.first,
                                                 nextSnippetLine = nextSnippetLine,
                                                 snippetProgress = coverLineProgress,
+                                                snippetWaiting = coverWaitingForIntro,
                                                 cardModifier = Modifier.size(minOf(availableWidth, 280.dp)),
                                                 artworkModifier = artworkModifier,
                                                 onSwipeNext = triggerNext,
@@ -859,6 +862,7 @@ private fun CinematicHeroArtCard(
     snippetLine: String?,
     nextSnippetLine: String?,
     snippetProgress: Float,
+    snippetWaiting: Boolean = false,
     cardModifier: Modifier = Modifier.fillMaxWidth(),
     artworkModifier: Modifier = Modifier,
     onSwipeNext: () -> Unit,
@@ -1018,13 +1022,9 @@ private fun CinematicHeroArtCard(
                         )
                 )
 
-                // Apple Music–style big bold pure-white word-by-word lyrics on blended black lower cover region
+                // Frame-locked word-by-word lyrics on blended black lower cover region
                 if (!snippetLine.isNullOrBlank() && currentTrack.id == track.id) {
-                    val smoothCoverProgress by animateFloatAsState(
-                        targetValue = snippetProgress.coerceIn(0f, 1f),
-                        animationSpec = tween(durationMillis = 160, easing = FastOutSlowInEasing),
-                        label = "coverWordProgress"
-                    )
+                    val liveCoverProgress = if (snippetWaiting) 0f else snippetProgress.coerceIn(0f, 1f)
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1045,37 +1045,37 @@ private fun CinematicHeroArtCard(
                     ) {
                         Column(
                             modifier = Modifier.fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                            verticalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
                             AnimatedContent(
                                 targetState = snippetLine,
                                 transitionSpec = {
-                                    (fadeIn(tween(280, easing = FastOutSlowInEasing)) +
-                                        androidx.compose.animation.slideInVertically(tween(280, easing = FastOutSlowInEasing)) { 24 }) togetherWith
-                                        (fadeOut(tween(180)) +
-                                            androidx.compose.animation.slideOutVertically(tween(180)) { -18 })
+                                    (fadeIn(tween(180, easing = FastOutSlowInEasing)) +
+                                        androidx.compose.animation.slideInVertically(tween(200, easing = FastOutSlowInEasing)) { 18 }) togetherWith
+                                        (fadeOut(tween(120)) +
+                                            androidx.compose.animation.slideOutVertically(tween(140)) { -14 })
                                 },
                                 label = "heroCaptionLyric"
                             ) { line ->
                                 val cleanLine = remember(line) { capitalizeFirstLetter(line) }
                                 val isCurrentLine = cleanLine == remember(snippetLine) { capitalizeFirstLetter(snippetLine) }
-                                val coverAnnotated = remember(cleanLine, smoothCoverProgress, isCurrentLine) {
-                                    if (isCurrentLine) {
+                                val coverAnnotated = remember(cleanLine, liveCoverProgress, isCurrentLine, snippetWaiting, palette.accentHighlight, palette.accent) {
+                                    if (isCurrentLine && !snippetWaiting) {
                                         buildWordByWordKaraokeText(
                                             text = cleanLine,
-                                            smoothProgress = smoothCoverProgress,
-                                            glowColor = Color.White,
-                                            unfilledAlpha = 0.34f,
+                                            smoothProgress = liveCoverProgress,
+                                            glowColor = palette.accent,
+                                            unfilledAlpha = 0.36f,
                                             filledColor = Color.White,
-                                            leadColor = Color.White
+                                            leadColor = palette.accentHighlight
                                         )
                                     } else {
                                         buildWordByWordKaraokeText(
                                             text = cleanLine,
-                                            smoothProgress = 1f,
+                                            smoothProgress = if (snippetWaiting) 0f else 1f,
                                             glowColor = Color.Transparent,
                                             unfilledAlpha = 0.45f,
-                                            filledColor = Color.White.copy(alpha = 0.52f),
+                                            filledColor = Color.White.copy(alpha = 0.56f),
                                             leadColor = Color.White
                                         )
                                     }
@@ -1083,8 +1083,8 @@ private fun CinematicHeroArtCard(
                                 Text(
                                     text = coverAnnotated,
                                     style = MaterialTheme.typography.headlineSmall.copy(
-                                        fontSize = 28.sp,
-                                        lineHeight = 34.sp,
+                                        fontSize = 27.sp,
+                                        lineHeight = 33.sp,
                                         fontWeight = FontWeight.Black,
                                         letterSpacing = (-0.75).sp,
                                         shadow = Shadow(
@@ -1106,16 +1106,32 @@ private fun CinematicHeroArtCard(
                                 Text(
                                     text = cleanNext,
                                     style = MaterialTheme.typography.titleMedium.copy(
-                                        fontSize = 19.sp,
-                                        lineHeight = 24.sp,
+                                        fontSize = 18.sp,
+                                        lineHeight = 23.sp,
                                         fontWeight = FontWeight.ExtraBold,
-                                        letterSpacing = (-0.45).sp
+                                        letterSpacing = (-0.4).sp
                                     ),
-                                    color = McWoolWhite.copy(alpha = 0.50f),
+                                    color = McWoolWhite.copy(alpha = 0.48f),
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                     textAlign = TextAlign.Start,
                                     modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+
+                            // Thin live pixel sync bar showing exact current lyric line fill
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 2.dp)
+                                    .height(2.dp)
+                                    .background(Color.White.copy(alpha = 0.16f))
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth(fraction = liveCoverProgress)
+                                        .height(2.dp)
+                                        .background(palette.accentHighlight)
                                 )
                             }
                         }
@@ -1357,6 +1373,7 @@ private fun ControlsGlassCard(
 private fun InlineSyncedLyricsColumn(
     lyricsState: LyricsState,
     positionMs: Long,
+    durationMs: Long,
     hasOriginalHindi: Boolean,
     showOriginalLyrics: Boolean,
     onToggleLanguage: () -> Unit,
@@ -1485,13 +1502,11 @@ private fun InlineSyncedLyricsColumn(
                     }
                 }
                 is LyricsState.Synced -> {
-                    val activeIndex = remember(lyricsState.lines, positionMs) {
-                        lyricsState.lines.indexOfLast { it.timeMs <= positionMs }.coerceAtLeast(0)
+                    val sync = remember(lyricsState.lines, positionMs, durationMs) {
+                        computeLiveLyricSync(lyricsState.lines, positionMs, durationMs)
                     }
-                    val currentLine = lyricsState.lines.getOrNull(activeIndex)
-                    val nextLine = lyricsState.lines.getOrNull(activeIndex + 1)
-                    val lineDuration = ((nextLine?.timeMs ?: ((currentLine?.timeMs ?: 0L) + 3800L)) - (currentLine?.timeMs ?: 0L)).coerceAtLeast(900L)
-                    val activeProgress = ((positionMs - (currentLine?.timeMs ?: 0L)).toFloat() / lineDuration.toFloat()).coerceIn(0f, 1f)
+                    val activeIndex = sync.activeIndex
+                    val activeProgress = sync.lineProgress
 
                     if (showFullList) {
                         val listState = rememberLazyListState()
@@ -1528,6 +1543,8 @@ private fun InlineSyncedLyricsColumn(
                                         lineProgress = if (idx == activeIndex) activeProgress else 0f,
                                         distance = abs(idx - activeIndex),
                                         glowColor = palette.accent,
+                                        timeMs = line.timeMs,
+                                        isWaiting = sync.isBeforeFirstLine && idx == 0,
                                         onClick = {
                                             userScrolledManually = false
                                             onSeekTo(line.timeMs)
@@ -1582,6 +1599,8 @@ private fun InlineSyncedLyricsColumn(
                                         lineProgress = if (i == centerIdx) activeProgress else 0f,
                                         distance = abs(i - centerIdx),
                                         glowColor = palette.accent,
+                                        timeMs = line.timeMs,
+                                        isWaiting = sync.isBeforeFirstLine && i == 0,
                                         onClick = { onSeekTo(line.timeMs) },
                                         onLongClick = { onLongPressLyric(displayText) }
                                     )
@@ -1622,7 +1641,7 @@ private fun AppleMusicFullLyricsGlassView(
 ) {
     val palette = LocalRetroPalette.current
     val scope = rememberCoroutineScope()
-    val positionMs = playbackState.positionMs
+    val positionMs = displayedTimeMs
     val isPlaying = playbackState.isPlaying
     val isBuffering = playbackState.isBuffering
 
@@ -1724,11 +1743,31 @@ private fun AppleMusicFullLyricsGlassView(
         }
 
         Spacer(modifier = Modifier.height(6.dp))
-        Text(
-            text = "Long-press any line to share a lyric card",
-            style = MaterialTheme.typography.labelSmall,
-            color = Color.White.copy(alpha = 0.44f)
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = "Tap any line to jump · Long-press to share",
+                style = MaterialTheme.typography.labelSmall,
+                color = palette.mutedInk,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            if (lyricsState is LyricsState.Synced) {
+                Text(
+                    text = "${if (isPlaying) "SYNC" else "PAUSED"} · ${formatTimeMs(positionMs)}",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = MonoFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 10.sp
+                    ),
+                    color = if (isPlaying) palette.accentHighlight else palette.mutedInk
+                )
+            }
+        }
         Spacer(modifier = Modifier.height(4.dp))
 
         Box(modifier = Modifier.weight(1f)) {
@@ -1771,13 +1810,11 @@ private fun AppleMusicFullLyricsGlassView(
                     }
                 }
                 is LyricsState.Synced -> {
-                    val activeIndex = remember(lyricsState.lines, positionMs) {
-                        lyricsState.lines.indexOfLast { it.timeMs <= positionMs }.coerceAtLeast(0)
+                    val sync = remember(lyricsState.lines, positionMs, durationMs) {
+                        computeLiveLyricSync(lyricsState.lines, positionMs, durationMs)
                     }
-                    val currentLine = lyricsState.lines.getOrNull(activeIndex)
-                    val nextLine = lyricsState.lines.getOrNull(activeIndex + 1)
-                    val lineDuration = ((nextLine?.timeMs ?: ((currentLine?.timeMs ?: 0L) + 3800L)) - (currentLine?.timeMs ?: 0L)).coerceAtLeast(900L)
-                    val activeProgress = ((positionMs - (currentLine?.timeMs ?: 0L)).toFloat() / lineDuration.toFloat()).coerceIn(0f, 1f)
+                    val activeIndex = sync.activeIndex
+                    val activeProgress = sync.lineProgress
 
                     val listState = rememberLazyListState()
                     var userScrolledManually by remember { mutableStateOf(false) }
@@ -1814,6 +1851,8 @@ private fun AppleMusicFullLyricsGlassView(
                                     lineProgress = if (index == activeIndex) activeProgress else 0f,
                                     distance = abs(index - activeIndex),
                                     glowColor = palette.accent,
+                                    timeMs = line.timeMs,
+                                    isWaiting = sync.isBeforeFirstLine && index == 0,
                                     onClick = {
                                         userScrolledManually = false
                                         onSeekTo(line.timeMs)

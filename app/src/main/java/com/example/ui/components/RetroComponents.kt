@@ -688,11 +688,12 @@ fun MiniPlayerBar(
 ) {
     val track = playbackState.currentTrack ?: return
     val palette = LocalRetroPalette.current
+    val livePositionMs = rememberLivePlaybackPositionMs(playbackState)
     val progress = if (playbackState.durationMs > 0L) {
-        (playbackState.positionMs.toFloat() / playbackState.durationMs.toFloat()).coerceIn(0f, 1f)
+        (livePositionMs.toFloat() / playbackState.durationMs.toFloat()).coerceIn(0f, 1f)
     } else 0f
-    val liveLine = remember(lyricsState, playbackState.positionMs) {
-        activeLyricSnippet(lyricsState, playbackState.positionMs)?.first
+    val liveLine = remember(lyricsState, livePositionMs) {
+        activeLyricSnippet(lyricsState, livePositionMs)?.first
     }
 
     val density = LocalDensity.current

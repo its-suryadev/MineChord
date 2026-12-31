@@ -18,6 +18,7 @@ import android.media.session.PlaybackState as PlatformPlaybackState
 import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
+import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import coil.ImageLoader
 import coil.request.ImageRequest
@@ -142,6 +143,7 @@ class PlayerController(
                 isBuffering = true,
                 isPlaying = false,
                 positionMs = 0L,
+                positionAnchorElapsedMs = SystemClock.elapsedRealtime(),
                 durationMs = track.durationSec * 1000L,
                 errorMessage = null
             )
@@ -217,7 +219,16 @@ class PlayerController(
                 applyVoiceEffectsIfReady(player)
                 player.start()
                 applyPlaybackParams(player)
-                _state.update { it.copy(isPlaying = true, isBuffering = false, errorMessage = null) }
+                val nowPos = runCatching { player.currentPosition.toLong() }.getOrDefault(_state.value.positionMs).coerceAtLeast(0L)
+                _state.update {
+                    it.copy(
+                        isPlaying = true,
+                        isBuffering = false,
+                        positionMs = nowPos,
+                        positionAnchorElapsedMs = SystemClock.elapsedRealtime(),
+                        errorMessage = null
+                    )
+                }
                 startProgressTicker()
                 updateMediaSessionState()
                 notifyService()
@@ -236,8 +247,18 @@ class PlayerController(
                 }
             }
         }
+        val pausedPos = if (isPlayerPrepared && !isPlayerError) {
+            runCatching { mediaPlayer?.currentPosition?.toLong() }.getOrNull()?.coerceAtLeast(0L)
+        } else null
         progressJob?.cancel()
-        _state.update { it.copy(isPlaying = false, isBuffering = false) }
+        _state.update {
+            it.copy(
+                isPlaying = false,
+                isBuffering = false,
+                positionMs = pausedPos ?: it.positionMs,
+                positionAnchorElapsedMs = SystemClock.elapsedRealtime()
+            )
+        }
         updateMediaSessionState()
         notifyService()
     }
@@ -251,7 +272,12 @@ class PlayerController(
         } else {
             pendingSeekMs = clamped
         }
-        _state.update { it.copy(positionMs = clamped) }
+        _state.update {
+            it.copy(
+                positionMs = clamped,
+                positionAnchorElapsedMs = SystemClock.elapsedRealtime()
+            )
+        }
         updateMediaSessionState()
     }
 
@@ -426,10 +452,13 @@ class PlayerController(
                     runCatching { mp.seekTo(target.coerceIn(0L, dur.coerceAtLeast(1L)).toInt()) }
                 }
                 val shouldPlay = playWhenPrepared
+                val startPos = runCatching { mp.currentPosition.toLong() }.getOrDefault(0L).coerceAtLeast(0L)
                 _state.update {
                     it.copy(
                         isBuffering = false,
                         isPlaying = shouldPlay,
+                        positionMs = startPos,
+                        positionAnchorElapsedMs = SystemClock.elapsedRealtime(),
                         durationMs = dur,
                         errorMessage = null
                     )
@@ -452,7 +481,13 @@ class PlayerController(
                 if (_sleepTimerEndOfTrack.value) {
                     _sleepTimerEndOfTrack.value = false
                     progressJob?.cancel()
-                    _state.update { it.copy(isPlaying = false, positionMs = it.durationMs) }
+                    _state.update {
+                        it.copy(
+                            isPlaying = false,
+                            positionMs = it.durationMs,
+                            positionAnchorElapsedMs = SystemClock.elapsedRealtime()
+                        )
+                    }
                     updateMediaSessionState()
                     notifyService()
                     onSleepTimerTriggered?.invoke()
@@ -470,7 +505,13 @@ class PlayerController(
                             skipNext()
                         } else {
                             progressJob?.cancel()
-                            _state.update { it.copy(isPlaying = false, positionMs = it.durationMs) }
+                            _state.update {
+                                it.copy(
+                                    isPlaying = false,
+                                    positionMs = it.durationMs,
+                                    positionAnchorElapsedMs = SystemClock.elapsedRealtime()
+                                )
+                            }
                             updateMediaSessionState()
                             notifyService()
                         }
@@ -523,11 +564,12 @@ class PlayerController(
                     _state.update {
                         it.copy(
                             positionMs = pos.coerceAtLeast(0L),
+                            positionAnchorElapsedMs = SystemClock.elapsedRealtime(),
                             durationMs = if (dur > 0L) dur else it.durationMs
                         )
                     }
                 }
-                delay(250L)
+                delay(80L)
             }
         }
     }
