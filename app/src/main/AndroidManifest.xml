@@ -7,6 +7,17 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+
+    <queries>
+        <intent>
+            <action android:name="android.speech.action.RECOGNIZE_SPEECH" />
+        </intent>
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
+        </intent>
+    </queries>
 
     <application
         android:name=".SargamApplication"
@@ -36,6 +47,64 @@
             android:name=".player.PlaybackService"
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
+
+        <receiver
+            android:name=".widget.MineChordWidgetReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.example.minechord.WIDGET_PLAY_PAUSE" />
+                <action android:name="com.example.minechord.WIDGET_NEXT" />
+                <action android:name="com.example.minechord.WIDGET_PREV" />
+            </intent-filter>
+        </receiver>
+
+        <receiver
+            android:name=".widget.MiniPlayerWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_mini_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_mini_player_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widget.LiveLyricsWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_live_lyrics_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_live_lyrics_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widget.SongCardLyricsWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_song_card_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_song_card_lyrics_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widget.CompactPillWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_compact_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_compact_pill_info" />
+        </receiver>
     </application>
 
 </manifest>

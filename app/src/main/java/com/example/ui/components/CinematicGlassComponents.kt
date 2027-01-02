@@ -54,6 +54,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -260,7 +261,9 @@ fun TactilePlayPauseButton(
         contentAlignment = Alignment.Center
     ) {
         Box(
-            modifier = Modifier.offset(y = pressY.dp),
+            modifier = Modifier.graphicsLayer {
+                translationY = pressY * density
+            },
             contentAlignment = Alignment.Center
         ) {
             if (isBuffering) {
@@ -339,7 +342,12 @@ fun TactileControlIconButton(
             ),
         contentAlignment = Alignment.Center
     ) {
-        Box(modifier = Modifier.offset(y = pressY.dp), contentAlignment = Alignment.Center) {
+        Box(
+            modifier = Modifier.graphicsLayer {
+                translationY = pressY * density
+            },
+            contentAlignment = Alignment.Center
+        ) {
             content()
         }
     }

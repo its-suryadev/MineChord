@@ -20,11 +20,13 @@ import android.os.Build
 import android.os.PowerManager
 import android.os.SystemClock
 import androidx.core.content.ContextCompat
-import coil.ImageLoader
+import coil.Coil
 import coil.request.ImageRequest
 import coil.request.SuccessResult
+import com.example.data.model.LyricsState
 import com.example.data.model.PlaybackState
 import com.example.data.model.RepeatMode
+import com.example.data.model.RetroPalette
 import com.example.data.model.Track
 import com.example.data.repository.MusicRepository
 import kotlinx.coroutines.CoroutineScope
@@ -49,6 +51,21 @@ class PlayerController(
 
     private val _state = MutableStateFlow(PlaybackState())
     val state: StateFlow<PlaybackState> = _state.asStateFlow()
+
+    private val _lyricsState = MutableStateFlow<LyricsState>(LyricsState.Idle)
+    val lyricsState: StateFlow<LyricsState> = _lyricsState.asStateFlow()
+
+    private val _palette = MutableStateFlow(RetroPalette.Default)
+    val palette: StateFlow<RetroPalette> = _palette.asStateFlow()
+
+    private val _artworkBitmap = MutableStateFlow<Bitmap?>(null)
+    val artworkBitmap: StateFlow<Bitmap?> = _artworkBitmap.asStateFlow()
+
+    private val _isAppInForeground = MutableStateFlow(true)
+    val isAppInForeground: StateFlow<Boolean> = _isAppInForeground.asStateFlow()
+
+    private val _dynamicIslandEnabled = MutableStateFlow(true)
+    val dynamicIslandEnabled: StateFlow<Boolean> = _dynamicIslandEnabled.asStateFlow()
 
     private val _sleepTimerRemainingSec = MutableStateFlow<Int?>(null)
     val sleepTimerRemainingSec: StateFlow<Int?> = _sleepTimerRemainingSec.asStateFlow()
@@ -78,8 +95,10 @@ class PlayerController(
     private var prepareJob: Job? = null
     private var progressJob: Job? = null
     private var artworkJob: Job? = null
+    private var lyricsJob: Job? = null
     private var sleepTimerJob: Job? = null
     private var currentArtworkBitmap: Bitmap? = null
+    private var lastLyricsTrackId: String? = null
     private var focusRequest: AudioFocusRequest? = null
     private var resumeOnFocusGain = false
     private var voiceChangerEnabled = false
@@ -113,6 +132,30 @@ class PlayerController(
 
     fun getCurrentArtwork(): Bitmap? = currentArtworkBitmap
 
+    fun setAppInForeground(inForeground: Boolean) {
+        _isAppInForeground.value = inForeground
+        if (_state.value.currentTrack != null) {
+            notifyService()
+        }
+    }
+
+    fun updateDynamicIslandEnabled(enabled: Boolean) {
+        _dynamicIslandEnabled.value = enabled
+        if (_state.value.currentTrack != null) {
+            notifyService()
+        }
+    }
+
+    fun updatePalette(palette: RetroPalette) {
+        _palette.value = palette
+    }
+
+    fun refreshLyricsForTrack(trackId: String) {
+        val current = _state.value.currentTrack ?: return
+        if (current.id != trackId) return
+        loadLyricsForTrack(current)
+    }
+
     fun updateVoiceChanger(enabled: Boolean) {
         if (voiceChangerEnabled == enabled) return
         voiceChangerEnabled = enabled
@@ -128,13 +171,18 @@ class PlayerController(
         updateMediaSessionState()
     }
 
-    fun playTrack(track: Track, newQueue: List<Track>? = null) {
+    fun playTrack(track: Track, newQueue: List<Track>? = null, skipDirection: Int? = null) {
+        val prevIndex = _state.value.queueIndex
         val queue = when {
             !newQueue.isNullOrEmpty() -> newQueue
             _state.value.queue.any { it.id == track.id } -> _state.value.queue
             else -> listOf(track)
         }
         val index = queue.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
+        val resolvedDir = skipDirection ?: when {
+            prevIndex >= 0 && index < prevIndex -> -1
+            else -> 1
+        }
         _state.update {
             it.copy(
                 currentTrack = track,
@@ -145,6 +193,7 @@ class PlayerController(
                 positionMs = 0L,
                 positionAnchorElapsedMs = SystemClock.elapsedRealtime(),
                 durationMs = track.durationSec * 1000L,
+                lastSkipDirection = resolvedDir,
                 errorMessage = null
             )
         }
@@ -161,12 +210,14 @@ class PlayerController(
             prepareAndStart(resolvedTrack)
         }
         loadArtworkForSession(track)
+        loadLyricsForTrack(track)
     }
 
     fun playFromQueueIndex(index: Int) {
         val queue = _state.value.queue
         if (index !in queue.indices) return
-        playTrack(queue[index], queue)
+        val dir = if (index < _state.value.queueIndex) -1 else 1
+        playTrack(queue[index], queue, skipDirection = dir)
     }
 
     fun addToQueue(track: Track) {
@@ -317,7 +368,7 @@ class PlayerController(
             val proposed = current.queueIndex + 1
             if (proposed < queue.size) proposed else 0
         }
-        playTrack(queue[nextIndex], queue)
+        playTrack(queue[nextIndex], queue, skipDirection = 1)
     }
 
     fun skipPrevious() {
@@ -329,7 +380,7 @@ class PlayerController(
         val queue = current.queue
         if (queue.isEmpty()) return
         val prevIndex = if (current.queueIndex > 0) current.queueIndex - 1 else queue.lastIndex
-        playTrack(queue[prevIndex], queue)
+        playTrack(queue[prevIndex], queue, skipDirection = -1)
     }
 
     fun setSleepTimerMinutes(minutes: Int) {
@@ -369,9 +420,15 @@ class PlayerController(
     fun stopAndClose() {
         prepareJob?.cancel()
         prepareJob = null
+        lyricsJob?.cancel()
+        lyricsJob = null
+        lastLyricsTrackId = null
         cancelSleepTimer()
         releasePlayer()
         currentArtworkBitmap = null
+        _artworkBitmap.value = null
+        _lyricsState.value = LyricsState.Idle
+        _palette.value = RetroPalette.Default
         _state.value = PlaybackState()
         updateMediaSessionState()
         runCatching {
@@ -569,7 +626,19 @@ class PlayerController(
                         )
                     }
                 }
-                delay(80L)
+                delay(350L)
+            }
+        }
+    }
+
+    private fun loadLyricsForTrack(track: Track) {
+        lastLyricsTrackId = track.id
+        lyricsJob?.cancel()
+        _lyricsState.value = LyricsState.Loading
+        lyricsJob = scope.launch {
+            val loaded = repository.fetchLyrics(track)
+            if (_state.value.currentTrack?.id == track.id) {
+                _lyricsState.value = loaded
             }
         }
     }
@@ -577,10 +646,11 @@ class PlayerController(
     private fun loadArtworkForSession(track: Track) {
         artworkJob?.cancel()
         currentArtworkBitmap = null
+        _artworkBitmap.value = null
         if (track.artworkUrl.isBlank()) return
         artworkJob = scope.launch(Dispatchers.IO) {
             val bitmap = runCatching {
-                val loader = ImageLoader(context)
+                val loader = Coil.imageLoader(context)
                 val req = ImageRequest.Builder(context)
                     .data(track.artworkUrl)
                     .size(256, 256)
@@ -591,6 +661,7 @@ class PlayerController(
             }.getOrNull()
             if (_state.value.currentTrack?.id == track.id && bitmap != null) {
                 currentArtworkBitmap = bitmap
+                _artworkBitmap.value = bitmap
                 updateMediaMetadata(track, _state.value.durationMs)
                 notifyService()
             }

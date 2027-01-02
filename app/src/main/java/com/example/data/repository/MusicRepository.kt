@@ -13,7 +13,9 @@ import com.example.data.local.toLikedEntity
 import com.example.data.local.toOfflineEntity
 import com.example.data.local.toPlaylistTrackEntity
 import com.example.data.local.toRecentEntity
+import com.example.data.model.AlbumSummary
 import com.example.data.model.GlassBlurLevel
+import com.example.data.model.LyricLine
 import com.example.data.model.LyricsState
 import com.example.data.model.PlaylistSummary
 import com.example.data.model.Track
@@ -25,6 +27,8 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import java.util.UUID
@@ -39,10 +43,17 @@ class MusicRepository(
     private val offlineDir: File
         get() = File(context.filesDir, "offline_audio").apply { mkdirs() }
 
+    private val offlineLyricsDir: File
+        get() = File(context.filesDir, "offline_lyrics").apply { mkdirs() }
+
     val apiBaseUrl: Flow<String> = settingsStore.apiBaseUrl
     val downloadQuality: Flow<String> = settingsStore.downloadQuality
     val glassBlurLevel: Flow<GlassBlurLevel> = settingsStore.glassBlurLevel
     val voiceChangerEnabled: Flow<Boolean> = settingsStore.voiceChangerEnabled
+    val dynamicIslandEnabled: Flow<Boolean> = settingsStore.dynamicIslandEnabled
+    val hasCompletedOnboarding: Flow<Boolean> = settingsStore.hasCompletedOnboarding
+    val preferredLanguages: Flow<Set<String>> = settingsStore.preferredLanguages
+    val preferredCountry: Flow<String> = settingsStore.preferredCountry
 
     val likedTracks: Flow<List<Track>> = dao.observeLikedTracks()
         .map { list -> list.map { it.toTrack() } }
@@ -83,9 +94,36 @@ class MusicRepository(
         return jioSaavnClient.searchSongs(baseUrl, query, limit)
     }
 
-    suspend fun fetchLiveInternetTrending(targetCount: Int = 18): Result<List<Track>> {
+    suspend fun fetchLiveInternetTrending(
+        targetCount: Int = 18,
+        countryCode: String? = null,
+        languages: Set<String>? = null
+    ): Result<List<Track>> {
         val baseUrl = settingsStore.apiBaseUrl.first()
-        return jioSaavnClient.fetchLiveInternetTrending(baseUrl, targetCount)
+        val country = countryCode ?: settingsStore.preferredCountry.first()
+        val langs = languages ?: settingsStore.preferredLanguages.first()
+        return jioSaavnClient.fetchLiveInternetTrending(baseUrl, targetCount, country, langs)
+    }
+
+    suspend fun fetchTrendingAlbums(
+        countryCode: String? = null,
+        languages: Set<String>? = null,
+        limit: Int = 14
+    ): Result<List<AlbumSummary>> {
+        val baseUrl = settingsStore.apiBaseUrl.first()
+        val country = countryCode ?: settingsStore.preferredCountry.first()
+        val langs = languages ?: settingsStore.preferredLanguages.first()
+        return jioSaavnClient.fetchTrendingAlbums(baseUrl, country, langs, limit)
+    }
+
+    suspend fun searchAlbums(query: String, limit: Int = 14): Result<List<AlbumSummary>> {
+        val baseUrl = settingsStore.apiBaseUrl.first()
+        return jioSaavnClient.searchAlbums(baseUrl, query, limit)
+    }
+
+    suspend fun fetchAlbumTracks(album: AlbumSummary): Result<List<Track>> {
+        val baseUrl = settingsStore.apiBaseUrl.first()
+        return jioSaavnClient.fetchAlbumTracks(baseUrl, album)
     }
 
     suspend fun testApiConnection(baseUrl: String): Result<Int> {
@@ -112,8 +150,129 @@ class MusicRepository(
         settingsStore.setVoiceChangerEnabled(enabled)
     }
 
-    suspend fun fetchLyrics(track: Track): LyricsState {
-        return lrclibClient.fetchLyrics(track)
+    suspend fun setDynamicIslandEnabled(enabled: Boolean) {
+        settingsStore.setDynamicIslandEnabled(enabled)
+    }
+
+    suspend fun saveMusicPreferences(languages: Set<String>, countryCode: String) {
+        settingsStore.saveMusicPreferences(languages, countryCode)
+    }
+
+    suspend fun fetchLyrics(track: Track): LyricsState = withContext(Dispatchers.IO) {
+        // 1) Offline-first: immediately load downloaded lyrics so live sync works without internet
+        val cachedOffline = loadOfflineLyrics(track.id)
+        if (cachedOffline != null) {
+            return@withContext cachedOffline
+        }
+        // 2) Fetch live from LRCLib
+        val fetched = lrclibClient.fetchLyrics(track)
+        // 3) If this song is saved offline (audio exists), persist fetched lyrics alongside it automatically
+        if ((fetched is LyricsState.Synced || fetched is LyricsState.Plain) && dao.getOfflineTrack(track.id) != null) {
+            saveOfflineLyrics(track.id, fetched)
+        }
+        fetched
+    }
+
+    suspend fun hasOfflineLyrics(trackId: String): Boolean = withContext(Dispatchers.IO) {
+        val f = lyricsFileFor(trackId)
+        f.exists() && f.length() > 0L
+    }
+
+    suspend fun loadOfflineLyrics(trackId: String): LyricsState? = withContext(Dispatchers.IO) {
+        val file = lyricsFileFor(trackId)
+        if (!file.exists() || file.length() == 0L) return@withContext null
+        runCatching {
+            val json = JSONObject(file.readText(Charsets.UTF_8))
+            val type = json.optString("type")
+            val hasDevanagari = json.optBoolean("hasDevanagariOriginal", false)
+            val source = json.optString("source", "Offline LRC")
+            when (type) {
+                "synced" -> {
+                    val arr = json.optJSONArray("lines") ?: return@runCatching null
+                    val lines = buildList {
+                        for (i in 0 until arr.length()) {
+                            val obj = arr.optJSONObject(i) ?: continue
+                            val timeMs = obj.optLong("timeMs", -1L)
+                            val text = obj.optString("text")
+                            val orig = obj.optString("originalText", text)
+                            if (timeMs >= 0L && (text.isNotBlank() || orig.isNotBlank())) {
+                                add(LyricLine(timeMs = timeMs, text = text, originalText = orig))
+                            }
+                        }
+                    }
+                    if (lines.isNotEmpty()) {
+                        LyricsState.Synced(
+                            lines = lines,
+                            hasDevanagariOriginal = hasDevanagari,
+                            source = "Offline · $source"
+                        )
+                    } else null
+                }
+                "plain" -> {
+                    val text = json.optString("text")
+                    val orig = json.optString("originalText", text)
+                    if (text.isNotBlank() || orig.isNotBlank()) {
+                        LyricsState.Plain(
+                            text = text,
+                            originalText = orig,
+                            hasDevanagariOriginal = hasDevanagari,
+                            source = "Offline · $source"
+                        )
+                    } else null
+                }
+                else -> null
+            }
+        }.getOrNull()
+    }
+
+    private fun saveOfflineLyrics(trackId: String, state: LyricsState): Boolean {
+        return runCatching {
+            val json = when (state) {
+                is LyricsState.Synced -> {
+                    val arr = JSONArray()
+                    state.lines.forEach { line ->
+                        arr.put(
+                            JSONObject()
+                                .put("timeMs", line.timeMs)
+                                .put("text", line.text)
+                                .put("originalText", line.originalText)
+                        )
+                    }
+                    JSONObject()
+                        .put("type", "synced")
+                        .put("hasDevanagariOriginal", state.hasDevanagariOriginal)
+                        .put("source", state.source.removePrefix("Offline · "))
+                        .put("lines", arr)
+                }
+                is LyricsState.Plain -> {
+                    JSONObject()
+                        .put("type", "plain")
+                        .put("hasDevanagariOriginal", state.hasDevanagariOriginal)
+                        .put("source", state.source.removePrefix("Offline · "))
+                        .put("text", state.text)
+                        .put("originalText", state.originalText)
+                }
+                else -> return false
+            }
+            val target = lyricsFileFor(trackId)
+            val tmp = File(offlineLyricsDir, "${target.name}.tmp")
+            tmp.writeText(json.toString(), Charsets.UTF_8)
+            if (target.exists()) target.delete()
+            tmp.renameTo(target) || run {
+                target.writeText(json.toString(), Charsets.UTF_8)
+                tmp.delete()
+                true
+            }
+        }.getOrDefault(false)
+    }
+
+    private fun deleteOfflineLyrics(trackId: String) {
+        runCatching { lyricsFileFor(trackId).delete() }
+    }
+
+    private fun lyricsFileFor(trackId: String): File {
+        val safeId = trackId.replace(Regex("[^a-zA-Z0-9_-]"), "_")
+        return File(offlineLyricsDir, "${safeId}.json")
     }
 
     suspend fun toggleLike(track: Track, isCurrentlyLiked: Boolean) {
@@ -159,13 +318,14 @@ class MusicRepository(
     suspend fun saveTrackOffline(
         track: Track,
         onProgress: (Float) -> Unit
-    ): Result<OfflineTrackEntity> {
+    ): Result<Pair<OfflineTrackEntity, Boolean>> {
         if (track.isLocal && !track.localFilePath.isNullOrBlank()) {
             val file = File(track.localFilePath)
             val entity = track.toOfflineEntity(file.absolutePath, file.length())
             dao.upsertOffline(entity)
+            val savedLyrics = downloadAndSaveLyricsQuietly(track)
             onProgress(1f)
-            return Result.success(entity)
+            return Result.success(entity to savedLyrics)
         }
 
         if (track.streamUrl.isBlank()) {
@@ -173,7 +333,7 @@ class MusicRepository(
         }
 
         val safeId = track.id.replace(Regex("[^a-zA-Z0-9_-]"), "_")
-        val preferredQuality = settingsStore.downloadQuality.first()
+        val preferredQuality = SettingsStore.DEFAULT_DOWNLOAD_QUALITY // Always low-MB 48kbps
         val baseUrl = settingsStore.apiBaseUrl.first()
         val candidates = jioSaavnClient.resolveDownloadCandidates(
             baseUrl = baseUrl,
@@ -189,7 +349,19 @@ class MusicRepository(
             val entity = track.copy(qualityLabel = actualQuality)
                 .toOfflineEntity(destFile.absolutePath, size)
             dao.upsertOffline(entity)
-            entity
+            // Automatically download & persist synced lyrics alongside the offline audio
+            val savedLyrics = downloadAndSaveLyricsQuietly(track)
+            entity to savedLyrics
+        }
+    }
+
+    private suspend fun downloadAndSaveLyricsQuietly(track: Track): Boolean = withContext(Dispatchers.IO) {
+        if (hasOfflineLyrics(track.id)) return@withContext true
+        val fetched = runCatching { lrclibClient.fetchLyrics(track) }.getOrNull() ?: return@withContext false
+        if (fetched is LyricsState.Synced || fetched is LyricsState.Plain) {
+            saveOfflineLyrics(track.id, fetched)
+        } else {
+            false
         }
     }
 
@@ -198,6 +370,7 @@ class MusicRepository(
         if (existing != null) {
             runCatching { File(existing.localFilePath).delete() }
         }
+        deleteOfflineLyrics(trackId)
         dao.deleteOffline(trackId)
     }
 
@@ -205,9 +378,11 @@ class MusicRepository(
         val current = dao.observeOfflineTracks().first()
         current.forEach { entity ->
             runCatching { File(entity.localFilePath).delete() }
+            deleteOfflineLyrics(entity.id)
             dao.deleteOffline(entity.id)
         }
         offlineDir.listFiles()?.forEach { runCatching { it.delete() } }
+        offlineLyricsDir.listFiles()?.forEach { runCatching { it.delete() } }
     }
 
     suspend fun importLocalAudio(uri: Uri): Result<Track> = withContext(Dispatchers.IO) {

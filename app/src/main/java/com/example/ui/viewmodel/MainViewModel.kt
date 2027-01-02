@@ -5,6 +5,8 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.SargamApplication
+import com.example.data.model.AlbumShelfState
+import com.example.data.model.AlbumSummary
 import com.example.data.model.DownloadStatus
 import com.example.data.model.GlassBlurLevel
 import com.example.data.model.LibraryTab
@@ -69,6 +71,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _acousticShelf = MutableStateFlow<ShelfState>(ShelfState.Loading)
     val acousticShelf: StateFlow<ShelfState> = _acousticShelf.asStateFlow()
 
+    private val _albumsShelf = MutableStateFlow<AlbumShelfState>(AlbumShelfState.Loading)
+    val albumsShelf: StateFlow<AlbumShelfState> = _albumsShelf.asStateFlow()
+
+    private val _trendingAlbumsShelf = MutableStateFlow<AlbumShelfState>(AlbumShelfState.Loading)
+    val trendingAlbumsShelf: StateFlow<AlbumShelfState> = _trendingAlbumsShelf.asStateFlow()
+
     // Search
     private val _searchQuery = MutableStateFlow("")
     val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
@@ -116,14 +124,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _downloadStates = MutableStateFlow<Map<String, DownloadStatus>>(emptyMap())
     val downloadStates: StateFlow<Map<String, DownloadStatus>> = _downloadStates.asStateFlow()
 
-    // Lyrics
-    private val _lyricsState = MutableStateFlow<LyricsState>(LyricsState.Idle)
-    val lyricsState: StateFlow<LyricsState> = _lyricsState.asStateFlow()
+    // Album batch download progress: albumKey -> (completedCount, totalCount)
+    private val _albumDownloadProgress = MutableStateFlow<Map<String, Pair<Int, Int>>>(emptyMap())
+    val albumDownloadProgress: StateFlow<Map<String, Pair<Int, Int>>> = _albumDownloadProgress.asStateFlow()
+
+    // Lyrics (single source of truth shared with PlaybackService & Dynamic Island)
+    val lyricsState: StateFlow<LyricsState> = playerController.lyricsState
 
     // Settings
     val apiBaseUrl: StateFlow<String> = repository.apiBaseUrl
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "https://saavnx.vercel.app")
 
+    // Always low-MB 48kbps downloads
     val downloadQuality: StateFlow<String> = repository.downloadQuality
         .stateIn(
             viewModelScope,
@@ -131,17 +143,42 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             com.example.data.local.SettingsStore.DEFAULT_DOWNLOAD_QUALITY
         )
 
-    fun setDownloadQuality(quality: String) {
+    fun setDownloadQuality(@Suppress("UNUSED_PARAMETER") quality: String) {
         viewModelScope.launch {
-            repository.setDownloadQuality(quality)
-            val approxLabel = when (quality) {
-                "48kbps" -> "Ultra Low MB (~1 MB/song)"
-                "96kbps" -> "Low MB (~2 MB/song)"
-                "160kbps" -> "Balanced (~4 MB/song)"
-                "320kbps" -> "HD (~9 MB/song)"
-                else -> quality
-            }
-            _snackbarEvents.tryEmit("Offline downloads set to $approxLabel")
+            repository.setDownloadQuality(com.example.data.local.SettingsStore.DEFAULT_DOWNLOAD_QUALITY)
+            _snackbarEvents.tryEmit("Downloads locked to low MB (48kbps · ~1 MB/song)")
+        }
+    }
+
+    // First-time song type & country onboarding
+    val hasCompletedOnboarding: StateFlow<Boolean?> = repository.hasCompletedOnboarding
+        .map<Boolean, Boolean?> { it }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    val preferredLanguages: StateFlow<Set<String>> = repository.preferredLanguages
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), setOf("hindi"))
+
+    val preferredCountry: StateFlow<String> = repository.preferredCountry
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "in")
+
+    private val _showPreferencesPicker = MutableStateFlow(false)
+    val showPreferencesPicker: StateFlow<Boolean> = _showPreferencesPicker.asStateFlow()
+
+    fun openPreferencesPicker() {
+        _showPreferencesPicker.value = true
+    }
+
+    fun closePreferencesPicker() {
+        _showPreferencesPicker.value = false
+    }
+
+    fun saveMusicPreferences(languages: Set<String>, countryCode: String) {
+        viewModelScope.launch {
+            repository.saveMusicPreferences(languages, countryCode)
+            _showPreferencesPicker.value = false
+            loadHomeShelves(overrideLanguages = languages, overrideCountry = countryCode)
+            val langText = languages.joinToString(", ") { it.replaceFirstChar { c -> c.uppercase() } }
+            _snackbarEvents.tryEmit("Updated suggestions for $langText")
         }
     }
 
@@ -167,6 +204,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
+    val dynamicIslandEnabled: StateFlow<Boolean> = repository.dynamicIslandEnabled
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
+
+    fun setDynamicIslandEnabled(enabled: Boolean) {
+        playerController.updateDynamicIslandEnabled(enabled)
+        viewModelScope.launch {
+            repository.setDynamicIslandEnabled(enabled)
+        }
+        _snackbarEvents.tryEmit(
+            if (enabled) "Dynamic Island Pixel ON" else "Dynamic Island Pixel OFF"
+        )
+    }
+
     private val _apiTestMessage = MutableStateFlow<String?>(null)
     val apiTestMessage: StateFlow<String?> = _apiTestMessage.asStateFlow()
 
@@ -184,11 +234,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _artistShelfState = MutableStateFlow<ShelfState>(ShelfState.Loading)
     val artistShelfState: StateFlow<ShelfState> = _artistShelfState.asStateFlow()
 
+    // Dedicated Album detail view
+    private val _selectedAlbum = MutableStateFlow<AlbumSummary?>(null)
+    val selectedAlbum: StateFlow<AlbumSummary?> = _selectedAlbum.asStateFlow()
+
+    private val _albumTracksState = MutableStateFlow<ShelfState>(ShelfState.Loading)
+    val albumTracksState: StateFlow<ShelfState> = _albumTracksState.asStateFlow()
+
     private var lastPaletteArtworkUrl: String? = null
     private var lastLyricsTrackId: String? = null
     private var paletteJob: Job? = null
     private var searchJob: Job? = null
     private var artistSearchJob: Job? = null
+    private var albumLoadJob: Job? = null
+    private val activeAlbumDownloads = mutableSetOf<String>()
 
     val sleepTimerRemainingSec: StateFlow<Int?> = playerController.sleepTimerRemainingSec
     val sleepTimerEndOfTrack: StateFlow<Boolean> = playerController.sleepTimerEndOfTrack
@@ -201,12 +260,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         observeDebouncedSearch()
         observeCurrentTrackSideEffects()
         observeVoiceChangerSettings()
+        observeDynamicIslandSettings()
     }
 
     private fun observeVoiceChangerSettings() {
         viewModelScope.launch {
             repository.voiceChangerEnabled.collect { enabled ->
                 playerController.updateVoiceChanger(enabled)
+            }
+        }
+    }
+
+    private fun observeDynamicIslandSettings() {
+        viewModelScope.launch {
+            repository.dynamicIslandEnabled.collect { enabled ->
+                playerController.updateDynamicIslandEnabled(enabled)
             }
         }
     }
@@ -277,13 +345,122 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _selectedArtistName.value = null
     }
 
-    fun loadHomeShelves() {
+    fun openAlbum(album: AlbumSummary) {
+        _selectedArtistName.value = null
+        _selectedAlbum.value = album
+        _albumTracksState.value = ShelfState.Loading
+        albumLoadJob?.cancel()
+        albumLoadJob = viewModelScope.launch {
+            repository.fetchAlbumTracks(album)
+                .onSuccess { tracks ->
+                    _albumTracksState.value = ShelfState.Ready(tracks)
+                }
+                .onFailure { err ->
+                    _albumTracksState.value = ShelfState.Error(
+                        err.message ?: "Unable to load album tracks"
+                    )
+                }
+        }
+    }
+
+    fun closeAlbum() {
+        albumLoadJob?.cancel()
+        _selectedAlbum.value = null
+    }
+
+    fun downloadAlbum(albumKey: String, albumName: String, tracks: List<Track>) {
+        if (tracks.isEmpty()) return
+        if (albumKey in activeAlbumDownloads) {
+            _snackbarEvents.tryEmit("Already downloading \"$albumName\"…")
+            return
+        }
+        val toDownload = tracks.filter { it.id !in offlineIds.value }
+        if (toDownload.isEmpty()) {
+            _snackbarEvents.tryEmit("\"$albumName\" is already downloaded")
+            return
+        }
+        activeAlbumDownloads.add(albumKey)
+        val total = toDownload.size
+        _albumDownloadProgress.update { it + (albumKey to (0 to total)) }
+        viewModelScope.launch {
+            var savedCount = 0
+            var lyricsCount = 0
+            try {
+                toDownload.forEachIndexed { idx, track ->
+                    _downloadStates.update { it + (track.id to DownloadStatus.Downloading(0f)) }
+                    repository.saveTrackOffline(track) { progress ->
+                        _downloadStates.update { it + (track.id to DownloadStatus.Downloading(progress)) }
+                    }.onSuccess { (entity, savedLyrics) ->
+                        savedCount++
+                        if (savedLyrics) lyricsCount++
+                        _downloadStates.update {
+                            it + (track.id to DownloadStatus.Saved(entity.localFilePath, entity.fileSizeBytes))
+                        }
+                        if (savedLyrics && playbackState.value.currentTrack?.id == track.id) {
+                            playerController.refreshLyricsForTrack(track.id)
+                        }
+                    }.onFailure { err ->
+                        _downloadStates.update {
+                            it + (track.id to DownloadStatus.Failed(err.message ?: "Download failed"))
+                        }
+                    }
+                    _albumDownloadProgress.update { it + (albumKey to ((idx + 1) to total)) }
+                }
+            } finally {
+                activeAlbumDownloads.remove(albumKey)
+                _albumDownloadProgress.update { it - albumKey }
+            }
+            if (savedCount > 0) {
+                val lyricNote = if (lyricsCount > 0) " + $lyricsCount synced lyrics" else ""
+                _snackbarEvents.tryEmit("Downloaded \"$albumName\" ($savedCount/$total songs$lyricNote)")
+            } else {
+                _snackbarEvents.tryEmit("Couldn't download \"$albumName\"")
+            }
+        }
+    }
+
+    fun quickDownloadAlbum(album: AlbumSummary) {
+        val albumKey = "album_${album.id.ifBlank { album.name.hashCode() }}"
+        if (albumKey in activeAlbumDownloads) {
+            _snackbarEvents.tryEmit("Already downloading \"${album.name}\"…")
+            return
+        }
+        _snackbarEvents.tryEmit("Preparing 48k download for \"${album.name}\"…")
+        viewModelScope.launch {
+            repository.fetchAlbumTracks(album)
+                .onSuccess { tracks ->
+                    if (tracks.isEmpty()) {
+                        _snackbarEvents.tryEmit("No tracks found in \"${album.name}\"")
+                    } else {
+                        downloadAlbum(albumKey, album.name, tracks)
+                    }
+                }
+                .onFailure { err ->
+                    _snackbarEvents.tryEmit("Failed to load \"${album.name}\": ${err.message ?: "Network error"}")
+                }
+        }
+    }
+
+    fun loadHomeShelves(
+        overrideLanguages: Set<String>? = null,
+        overrideCountry: String? = null
+    ) {
         viewModelScope.launch {
             _trendingShelf.value = ShelfState.Loading
             _ninetiesShelf.value = ShelfState.Loading
             _acousticShelf.value = ShelfState.Loading
+            _albumsShelf.value = AlbumShelfState.Loading
+            _trendingAlbumsShelf.value = AlbumShelfState.Loading
 
-            val trendingResult = repository.fetchLiveInternetTrending(targetCount = 18)
+            val activeLangs = overrideLanguages ?: preferredLanguages.value
+            val activeCountry = overrideCountry ?: preferredCountry.value
+            val primaryLang = activeLangs.firstOrNull { it != "all" } ?: "hindi"
+
+            val trendingResult = repository.fetchLiveInternetTrending(
+                targetCount = 18,
+                countryCode = activeCountry,
+                languages = activeLangs
+            )
             val trendingList = trendingResult.getOrNull().orEmpty()
             val trendingIds = trendingList.map { it.id.trim() }.filter { it.isNotEmpty() }.toSet()
             val trendingKeys = trendingList.map {
@@ -299,11 +476,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             launch {
-                val ninetiesQueries = listOf(
-                    "90s bollywood classic hindi",
-                    "kumar sanu udit narayan 90s",
-                    "alka yagnik evergreen 90s"
-                ).shuffled()
+                val ninetiesQueries = when {
+                    primaryLang == "english" -> listOf("90s english pop classics", "2000s billboard hits")
+                    primaryLang == "punjabi" -> listOf("classic punjabi evergreen hits", "2000s punjabi hits")
+                    primaryLang == "tamil" -> listOf("90s tamil classic hits", "ilayaraja ar rahman tamil")
+                    primaryLang == "telugu" -> listOf("90s telugu classic hits", "evergreen telugu songs")
+                    primaryLang == "korean" -> listOf("classic kpop hits", "kpop chill playlist")
+                    primaryLang == "spanish" -> listOf("classic latin pop hits", "spanish romantic hits")
+                    else -> listOf(
+                        "90s bollywood classic hindi",
+                        "kumar sanu udit narayan 90s",
+                        "alka yagnik evergreen 90s"
+                    )
+                }.shuffled()
                 repository.searchSongs(ninetiesQueries.first(), limit = 20)
                     .onSuccess { list ->
                         val deduped = com.example.data.remote.JioSaavnClient.deduplicateTracks(
@@ -314,16 +499,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         _ninetiesShelf.value = ShelfState.Ready(deduped.take(14))
                     }
                     .onFailure { err ->
-                        _ninetiesShelf.value = ShelfState.Error(err.message ?: "Unable to load 90s hits")
+                        _ninetiesShelf.value = ShelfState.Error(err.message ?: "Unable to load classic hits")
                     }
             }
 
             launch {
-                val acousticQueries = listOf(
-                    "hindi acoustic unplugged",
-                    "bollywood chill indie",
-                    "acoustic guitar covers hindi"
-                ).shuffled()
+                val acousticQueries = if (primaryLang == "english") {
+                    listOf("english acoustic covers", "chill indie pop acoustic")
+                } else {
+                    listOf(
+                        "$primaryLang acoustic unplugged",
+                        "$primaryLang chill lofi",
+                        "acoustic guitar covers $primaryLang"
+                    )
+                }.shuffled()
                 repository.searchSongs(acousticQueries.first(), limit = 20)
                     .onSuccess { list ->
                         val deduped = com.example.data.remote.JioSaavnClient.deduplicateTracks(
@@ -337,7 +526,88 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         _acousticShelf.value = ShelfState.Error(err.message ?: "Unable to load acoustic shelf")
                     }
             }
+
+            launch {
+                // Live Trending Albums from RSS + language boost
+                repository.fetchTrendingAlbums(
+                    countryCode = activeCountry,
+                    languages = activeLangs,
+                    limit = 14
+                ).onSuccess { list ->
+                    if (list.isNotEmpty()) {
+                        _trendingAlbumsShelf.value = AlbumShelfState.Ready(list)
+                    } else {
+                        _trendingAlbumsShelf.value = AlbumShelfState.Ready(deriveAlbumsFromTracks(trendingList))
+                    }
+                }.onFailure { err ->
+                    val fallback = deriveAlbumsFromTracks(trendingList)
+                    if (fallback.isNotEmpty()) {
+                        _trendingAlbumsShelf.value = AlbumShelfState.Ready(fallback)
+                    } else {
+                        _trendingAlbumsShelf.value = AlbumShelfState.Error(
+                            err.message ?: "Unable to load trending albums"
+                        )
+                    }
+                }
+            }
+
+            launch {
+                val albumQueries = if ("all" in activeLangs) {
+                    listOf("latest bollywood albums 2026", "top english albums 2026", "indian hit albums")
+                } else {
+                    listOf(
+                        "latest $primaryLang albums 2026",
+                        "top $primaryLang movie albums",
+                        "best $primaryLang albums"
+                    )
+                }
+                val collected = mutableListOf<AlbumSummary>()
+                val seenIds = mutableSetOf<String>()
+                var lastErr: Throwable? = null
+                for (q in albumQueries) {
+                    val res = repository.searchAlbums(q, limit = 10)
+                    res.onSuccess { list ->
+                        list.forEach { album ->
+                            val key = album.id.ifBlank { album.name.lowercase() }
+                            if (seenIds.add(key)) collected.add(album)
+                        }
+                    }.onFailure { err -> lastErr = err }
+                    if (collected.size >= 10) break
+                }
+
+                if (collected.isEmpty() && trendingList.isNotEmpty()) {
+                    collected.addAll(deriveAlbumsFromTracks(trendingList))
+                }
+
+                if (collected.isNotEmpty()) {
+                    _albumsShelf.value = AlbumShelfState.Ready(collected.take(14))
+                } else {
+                    _albumsShelf.value = AlbumShelfState.Error(
+                        lastErr?.message ?: "Unable to load albums"
+                    )
+                }
+            }
         }
+    }
+
+    private fun deriveAlbumsFromTracks(tracks: List<Track>): List<AlbumSummary> {
+        return tracks
+            .filter { it.displayAlbum.isNotBlank() }
+            .groupBy { it.displayAlbum }
+            .entries
+            .take(10)
+            .map { (albumName, list) ->
+                val first = list.first()
+                AlbumSummary(
+                    id = "derived_${albumName.hashCode()}",
+                    name = albumName,
+                    artist = first.displayArtist,
+                    artworkUrl = list.firstOrNull { it.artworkUrl.isNotBlank() }?.artworkUrl.orEmpty(),
+                    year = first.year,
+                    songCount = list.size,
+                    language = first.language
+                )
+            }
     }
 
     private fun observeDebouncedSearch() {
@@ -396,7 +666,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         paletteJob?.cancel()
                         paletteJob = null
                         _retroPalette.value = RetroPalette.Default
-                        _lyricsState.value = LyricsState.Idle
+                        playerController.updatePalette(RetroPalette.Default)
                         lastPaletteArtworkUrl = null
                         lastLyricsTrackId = null
                         return@collect
@@ -412,19 +682,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 val extracted = PaletteExtractor.extractFromUrl(app, coverUrl)
                                 if (lastPaletteArtworkUrl == coverUrl) {
                                     _retroPalette.value = extracted
+                                    playerController.updatePalette(extracted)
                                 }
                             }
                         } else {
                             _retroPalette.value = RetroPalette.Default
+                            playerController.updatePalette(RetroPalette.Default)
                         }
                     }
 
-                    // 2) Synced Lyrics via LRCLib
-                    if (track.id != lastLyricsTrackId) {
-                        lastLyricsTrackId = track.id
-                        _lyricsState.value = LyricsState.Loading
-                        _lyricsState.value = repository.fetchLyrics(track)
-                    }
+                    lastLyricsTrackId = track.id
                 }
         }
     }
@@ -432,6 +699,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun playTrack(track: Track, queue: List<Track>? = null) {
         playerController.playTrack(track, queue)
         _selectedArtistName.value = null
+        _selectedAlbum.value = null
         _nowPlayingOpen.value = true
     }
 
@@ -510,13 +778,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _downloadStates.update { it + (track.id to DownloadStatus.Downloading(0f)) }
             repository.saveTrackOffline(track) { progress ->
                 _downloadStates.update { it + (track.id to DownloadStatus.Downloading(progress)) }
-            }.onSuccess { entity ->
+            }.onSuccess { (entity, savedLyrics) ->
                 _downloadStates.update {
                     it + (track.id to DownloadStatus.Saved(entity.localFilePath, entity.fileSizeBytes))
                 }
+                if (savedLyrics && playbackState.value.currentTrack?.id == track.id) {
+                    playerController.refreshLyricsForTrack(track.id)
+                }
                 val mbText = String.format(java.util.Locale.US, "%.1f MB", entity.fileSizeBytes / (1024f * 1024f))
                 val qLabel = entity.qualityLabel.ifBlank { downloadQuality.value }
-                _snackbarEvents.tryEmit("Saved \"${track.title}\" ($mbText · $qLabel)")
+                val lyricSuffix = if (savedLyrics) " + synced lyrics" else ""
+                _snackbarEvents.tryEmit("Saved \"${track.title}\"$lyricSuffix ($mbText · $qLabel)")
             }.onFailure { err ->
                 _downloadStates.update {
                     it + (track.id to DownloadStatus.Failed(err.message ?: "Download failed"))

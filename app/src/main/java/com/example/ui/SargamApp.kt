@@ -74,6 +74,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -101,9 +102,11 @@ import com.example.data.model.PlaylistSummary
 import com.example.data.model.Track
 import com.example.ui.components.AlbumArtwork
 import com.example.ui.components.MiniPlayerBar
+import com.example.ui.screens.AlbumDetailScreen
 import com.example.ui.screens.ArtistAlbumScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.LibraryScreen
+import com.example.ui.screens.MusicPreferencesScreen
 import com.example.ui.screens.NowPlayingScreen
 import com.example.ui.screens.SearchScreen
 import com.example.ui.screens.SettingsScreen
@@ -181,6 +184,8 @@ fun SargamApp(viewModel: MainViewModel) {
     val trendingShelf by viewModel.trendingShelf.collectAsStateWithLifecycle()
     val ninetiesShelf by viewModel.ninetiesShelf.collectAsStateWithLifecycle()
     val acousticShelf by viewModel.acousticShelf.collectAsStateWithLifecycle()
+    val albumsShelf by viewModel.albumsShelf.collectAsStateWithLifecycle()
+    val trendingAlbumsShelf by viewModel.trendingAlbumsShelf.collectAsStateWithLifecycle()
 
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
     val searchState by viewModel.searchState.collectAsStateWithLifecycle()
@@ -198,12 +203,18 @@ fun SargamApp(viewModel: MainViewModel) {
     val selectedPlaylistTracks by viewModel.selectedPlaylistTracks.collectAsStateWithLifecycle()
 
     val downloadStates by viewModel.downloadStates.collectAsStateWithLifecycle()
+    val albumDownloadProgress by viewModel.albumDownloadProgress.collectAsStateWithLifecycle()
     val lyricsState by viewModel.lyricsState.collectAsStateWithLifecycle()
 
     val apiBaseUrl by viewModel.apiBaseUrl.collectAsStateWithLifecycle()
     val downloadQuality by viewModel.downloadQuality.collectAsStateWithLifecycle()
     val glassBlurLevel by viewModel.glassBlurLevel.collectAsStateWithLifecycle()
     val voiceChangerEnabled by viewModel.voiceChangerEnabled.collectAsStateWithLifecycle()
+    val dynamicIslandEnabled by viewModel.dynamicIslandEnabled.collectAsStateWithLifecycle()
+    val hasCompletedOnboarding by viewModel.hasCompletedOnboarding.collectAsStateWithLifecycle()
+    val preferredLanguages by viewModel.preferredLanguages.collectAsStateWithLifecycle()
+    val preferredCountry by viewModel.preferredCountry.collectAsStateWithLifecycle()
+    val showPreferencesPicker by viewModel.showPreferencesPicker.collectAsStateWithLifecycle()
     val sleepTimerRemainingSec by viewModel.sleepTimerRemainingSec.collectAsStateWithLifecycle()
     val sleepTimerEndOfTrack by viewModel.sleepTimerEndOfTrack.collectAsStateWithLifecycle()
     val apiTestMessage by viewModel.apiTestMessage.collectAsStateWithLifecycle()
@@ -211,6 +222,8 @@ fun SargamApp(viewModel: MainViewModel) {
     val trackForPlaylist by viewModel.trackForPlaylistSheet.collectAsStateWithLifecycle()
     val selectedArtistName by viewModel.selectedArtistName.collectAsStateWithLifecycle()
     val artistShelfState by viewModel.artistShelfState.collectAsStateWithLifecycle()
+    val selectedAlbum by viewModel.selectedAlbum.collectAsStateWithLifecycle()
+    val albumTracksState by viewModel.albumTracksState.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
@@ -275,7 +288,9 @@ fun SargamApp(viewModel: MainViewModel) {
             }
         }
 
-        val expandProgress = playerExpandAnim.value.coerceIn(0f, 1f)
+        val showNowPlaying by remember {
+            derivedStateOf { playerExpandAnim.value > 0.002f }
+        }
 
         LaunchedEffect(playbackState.currentTrack?.id) {
             if (playbackState.currentTrack != null) {
@@ -284,26 +299,18 @@ fun SargamApp(viewModel: MainViewModel) {
         }
 
         Box(modifier = Modifier.fillMaxSize().background(palette.primarySurface)) {
-            val contentBackdropLayer = rememberGraphicsLayer()
             var contentOriginInRoot by remember { mutableStateOf(Offset.Zero) }
 
-            // Record BOTH the animated mesh backdrop and all scrolling tab content so
-            // MiniPlayerBar and FloatingGlassNavDock blur rich color + album covers behind them
+            // Direct GPU compositing (skips redundant offscreen GraphicsLayer pass for smooth Android 9+ FPS)
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .onGloballyPositioned { coords ->
                         contentOriginInRoot = coords.positionInRoot()
                     }
-                    .drawWithContent {
-                        contentBackdropLayer.record {
-                            this@drawWithContent.drawContent()
-                        }
-                        drawLayer(contentBackdropLayer)
-                    }
             ) {
                 AnimatedMeshBackground(
-                    isPlaying = playbackState.isPlaying,
+                    isPlaying = playbackState.isPlaying && !nowPlayingOpen,
                     modifier = Modifier.fillMaxSize()
                 ) {
                     BoxWithConstraints(
@@ -385,7 +392,15 @@ fun SargamApp(viewModel: MainViewModel) {
                                         onToggleOffline = viewModel::toggleOfflineDownload,
                                         onQuickSearch = viewModel::submitQuickSearch,
                                         onRetryShelves = viewModel::loadHomeShelves,
-                                        bottomPadding = contentBottomPadding
+                                        bottomPadding = contentBottomPadding,
+                                        albumsShelf = albumsShelf,
+                                        trendingAlbumsShelf = trendingAlbumsShelf,
+                                        albumDownloadProgress = albumDownloadProgress,
+                                        preferredLanguages = preferredLanguages,
+                                        preferredCountry = preferredCountry,
+                                        onOpenAlbum = viewModel::openAlbum,
+                                        onQuickDownloadAlbum = viewModel::quickDownloadAlbum,
+                                        onOpenPreferences = viewModel::openPreferencesPicker
                                     )
                                 }
 
@@ -450,13 +465,18 @@ fun SargamApp(viewModel: MainViewModel) {
                                         onSelectGlassBlurLevel = viewModel::setGlassBlurLevel,
                                         voiceChangerEnabled = voiceChangerEnabled,
                                         onToggleVoiceChanger = viewModel::setVoiceChangerEnabled,
+                                        dynamicIslandEnabled = dynamicIslandEnabled,
+                                        onToggleDynamicIsland = viewModel::setDynamicIslandEnabled,
                                         onSaveApiUrl = viewModel::saveApiBaseUrl,
                                         onResetApiUrl = viewModel::resetApiBaseUrl,
                                         onTestApiConnection = viewModel::testApiConnection,
                                         onClearOffline = viewModel::clearAllOffline,
                                         onClearRecents = viewModel::clearRecents,
                                         onBack = { viewModel.selectTab(MainTab.LIBRARY) },
-                                        bottomPadding = contentBottomPadding
+                                        bottomPadding = contentBottomPadding,
+                                        preferredLanguages = preferredLanguages,
+                                        preferredCountry = preferredCountry,
+                                        onOpenPreferences = viewModel::openPreferencesPicker
                                     )
                                 }
                             }
@@ -545,14 +565,15 @@ fun SargamApp(viewModel: MainViewModel) {
                                     }
                                 }
                             },
-                            backdropLayer = contentBackdropLayer,
+                            backdropLayer = null,
                             backdropOriginInRoot = contentOriginInRoot,
                             glassBlurLevel = glassBlurLevel,
                             modifier = Modifier
                                 .padding(start = 12.dp, end = 12.dp, bottom = 8.dp)
                                 .graphicsLayer {
-                                    val barAlpha = (1f - expandProgress * 1.85f).coerceIn(0f, 1f)
-                                    val barScale = 1f - expandProgress * 0.035f
+                                    val p = playerExpandAnim.value.coerceIn(0f, 1f)
+                                    val barAlpha = (1f - p * 1.85f).coerceIn(0f, 1f)
+                                    val barScale = 1f - p * 0.035f
                                     alpha = barAlpha
                                     scaleX = barScale
                                     scaleY = barScale
@@ -564,7 +585,7 @@ fun SargamApp(viewModel: MainViewModel) {
                         FloatingGlassNavDock(
                             activeTab = if (activeTab == MainTab.SETTINGS) MainTab.LIBRARY else activeTab,
                             onSelectTab = viewModel::selectTab,
-                            backdropLayer = contentBackdropLayer,
+                            backdropLayer = null,
                             backdropOriginInRoot = contentOriginInRoot,
                             glassBlurLevel = glassBlurLevel,
                             modifier = Modifier
@@ -572,8 +593,9 @@ fun SargamApp(viewModel: MainViewModel) {
                                 .padding(start = 12.dp, end = 12.dp, bottom = 12.dp)
                                 .height(68.dp)
                                 .graphicsLayer {
-                                    alpha = (1f - expandProgress * 1.4f).coerceIn(0f, 1f)
-                                    translationY = expandProgress * with(density) { 26.dp.toPx() }
+                                    val p = playerExpandAnim.value.coerceIn(0f, 1f)
+                                    alpha = (1f - p * 1.4f).coerceIn(0f, 1f)
+                                    translationY = p * with(density) { 26.dp.toPx() }
                                 }
                         )
                     }
@@ -589,7 +611,7 @@ fun SargamApp(viewModel: MainViewModel) {
 
             // Full-Screen Now Playing Song Card morphing smoothly out of and back into MiniPlayerBar
             val currentTrackForPlayer = playbackState.currentTrack
-            if (currentTrackForPlayer != null && expandProgress > 0.002f) {
+            if (currentTrackForPlayer != null && showNowPlaying) {
                 BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                     val rootWidthPx = with(density) { maxWidth.toPx() }
                     val rootHeightPx = with(density) { maxHeight.toPx() }
@@ -609,27 +631,30 @@ fun SargamApp(viewModel: MainViewModel) {
                     } else {
                         startTop + fallbackBarHeightPx
                     }
-
-                    val rectLeft = lerp(startLeft, 0f, expandProgress)
-                    val rectTop = lerp(startTop, 0f, expandProgress)
-                    val rectRight = lerp(startRight, rootWidthPx, expandProgress)
-                    val rectBottom = lerp(startBottom, rootHeightPx, expandProgress)
                     val barCenterY = (startTop + startBottom) * 0.5f
                     val rootCenterY = rootHeightPx * 0.5f
                     val borderStrokePx = with(density) { 3.dp.toPx() }
 
-                    // Soft dark scrim behind the rising song card
+                    // Soft dark scrim behind the rising song card (GPU-only alpha)
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .background(McObsidianInk.copy(alpha = 0.58f * expandProgress))
+                            .graphicsLayer {
+                                alpha = 0.58f * playerExpandAnim.value.coerceIn(0f, 1f)
+                            }
+                            .background(McObsidianInk)
                     )
 
-                    // Clipped morph container interpolating between the exact MiniPlayerBar rect and full screen
+                    // Clipped morph container interpolating purely in draw phase (zero recomposition per frame)
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
                             .drawWithContent {
+                                val p = playerExpandAnim.value.coerceIn(0f, 1f)
+                                val rectLeft = lerp(startLeft, 0f, p)
+                                val rectTop = lerp(startTop, 0f, p)
+                                val rectRight = lerp(startRight, rootWidthPx, p)
+                                val rectBottom = lerp(startBottom, rootHeightPx, p)
                                 clipRect(
                                     left = rectLeft,
                                     top = rectTop,
@@ -638,8 +663,8 @@ fun SargamApp(viewModel: MainViewModel) {
                                 ) {
                                     this@drawWithContent.drawContent()
                                 }
-                                if (expandProgress in 0.01f..0.985f) {
-                                    val frameAlpha = ((1f - (expandProgress - 0.85f) / 0.135f)).coerceIn(0f, 1f)
+                                if (p in 0.01f..0.985f) {
+                                    val frameAlpha = ((1f - (p - 0.85f) / 0.135f)).coerceIn(0f, 1f)
                                     val rw = (rectRight - rectLeft).coerceAtLeast(0f)
                                     val rh = (rectBottom - rectTop).coerceAtLeast(0f)
                                     drawRect(
@@ -700,11 +725,12 @@ fun SargamApp(viewModel: MainViewModel) {
                                 }
                             },
                             modifier = Modifier.graphicsLayer {
-                                val contentScale = lerp(0.90f, 1f, expandProgress)
+                                val p = playerExpandAnim.value.coerceIn(0f, 1f)
+                                val contentScale = lerp(0.90f, 1f, p)
                                 scaleX = contentScale
                                 scaleY = contentScale
-                                translationY = (1f - expandProgress) * (barCenterY - rootCenterY) * 0.42f
-                                alpha = (expandProgress / 0.25f).coerceIn(0f, 1f)
+                                translationY = (1f - p) * (barCenterY - rootCenterY) * 0.42f
+                                alpha = (p / 0.25f).coerceIn(0f, 1f)
                             }
                         )
                     }
@@ -738,7 +764,43 @@ fun SargamApp(viewModel: MainViewModel) {
                         onToggleLike = viewModel::toggleLike,
                         onAddToQueue = viewModel::addToQueue,
                         onAddToPlaylist = viewModel::openPlaylistPicker,
-                        onToggleOffline = viewModel::toggleOfflineDownload
+                        onToggleOffline = viewModel::toggleOfflineDownload,
+                        albumDownloadProgress = albumDownloadProgress,
+                        onDownloadTracks = viewModel::downloadAlbum
+                    )
+                }
+            }
+
+            // Full-Screen Album Detail Page (with Download Album + synced lyrics)
+            AnimatedVisibility(
+                visible = selectedAlbum != null,
+                enter = slideInVertically(
+                    initialOffsetY = { fullHeight -> fullHeight / 3 },
+                    animationSpec = spring(dampingRatio = 0.86f, stiffness = 290f)
+                ) + fadeIn(tween(220)),
+                exit = slideOutVertically(
+                    targetOffsetY = { fullHeight -> fullHeight / 3 },
+                    animationSpec = tween(220, easing = FastOutSlowInEasing)
+                ) + fadeOut(tween(180)),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                val album = selectedAlbum
+                if (album != null) {
+                    AlbumDetailScreen(
+                        album = album,
+                        tracksState = albumTracksState,
+                        playbackState = playbackState,
+                        likedIds = likedIds,
+                        offlineIds = offlineIds,
+                        albumDownloadProgress = albumDownloadProgress,
+                        onBack = { viewModel.closeAlbum() },
+                        onRetry = { viewModel.openAlbum(album) },
+                        onPlayTrack = { track, queue -> viewModel.playTrack(track, queue) },
+                        onToggleLike = viewModel::toggleLike,
+                        onAddToQueue = viewModel::addToQueue,
+                        onAddToPlaylist = viewModel::openPlaylistPicker,
+                        onToggleOffline = viewModel::toggleOfflineDownload,
+                        onDownloadAlbum = viewModel::downloadAlbum
                     )
                 }
             }
@@ -835,6 +897,26 @@ fun SargamApp(viewModel: MainViewModel) {
                     }
                 }
             }
+
+            // First-Time Song Type & Country Setup (or reopenable from Home/Settings)
+            val isFirstTimeGate = hasCompletedOnboarding == false
+            val showPrefsScreen = isFirstTimeGate || showPreferencesPicker
+            AnimatedVisibility(
+                visible = showPrefsScreen,
+                enter = fadeIn(tween(220)),
+                exit = fadeOut(tween(200)),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                MusicPreferencesScreen(
+                    initialLanguages = preferredLanguages,
+                    initialCountry = preferredCountry,
+                    isFirstTime = isFirstTimeGate,
+                    onSave = { langs, country ->
+                        viewModel.saveMusicPreferences(langs, country)
+                    },
+                    onDismiss = if (isFirstTimeGate) null else ({ viewModel.closePreferencesPicker() })
+                )
+            }
         }
     }
 }
@@ -848,7 +930,7 @@ fun SargamApp(viewModel: MainViewModel) {
 private fun FloatingGlassNavDock(
     activeTab: MainTab,
     onSelectTab: (MainTab) -> Unit,
-    backdropLayer: GraphicsLayer,
+    backdropLayer: GraphicsLayer? = null,
     backdropOriginInRoot: Offset,
     glassBlurLevel: GlassBlurLevel,
     modifier: Modifier = Modifier

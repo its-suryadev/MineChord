@@ -31,7 +31,7 @@ fun SargamTheme(
     content: @Composable () -> Unit
 ) {
     val animSpec = tween<Color>(
-        durationMillis = 680,
+        durationMillis = 280,
         easing = FastOutSlowInEasing
     )
 
@@ -54,26 +54,28 @@ fun SargamTheme(
         isExtracted = targetPalette.isExtracted
     )
 
-    val colorScheme = darkColorScheme(
-        primary = animatedPalette.accent,
-        onPrimary = animatedPalette.onAccent,
-        primaryContainer = animatedPalette.elevatedSurface,
-        onPrimaryContainer = animatedPalette.accentHighlight,
-        secondary = animatedPalette.secondaryAccent,
-        onSecondary = animatedPalette.onAccent,
-        secondaryContainer = animatedPalette.cardSurface,
-        onSecondaryContainer = animatedPalette.onSurface,
-        tertiary = animatedPalette.tertiaryAccent,
-        onTertiary = animatedPalette.onAccent,
-        background = animatedPalette.primarySurface,
-        onBackground = animatedPalette.onSurface,
-        surface = animatedPalette.primarySurface,
-        onSurface = animatedPalette.onSurface,
-        surfaceVariant = animatedPalette.cardSurface,
-        onSurfaceVariant = animatedPalette.mutedInk,
-        outline = animatedPalette.outline,
-        outlineVariant = animatedPalette.bevelHighlight.copy(alpha = 0.65f)
-    )
+    val colorScheme = androidx.compose.runtime.remember(animatedPalette) {
+        darkColorScheme(
+            primary = animatedPalette.accent,
+            onPrimary = animatedPalette.onAccent,
+            primaryContainer = animatedPalette.elevatedSurface,
+            onPrimaryContainer = animatedPalette.accentHighlight,
+            secondary = animatedPalette.secondaryAccent,
+            onSecondary = animatedPalette.onAccent,
+            secondaryContainer = animatedPalette.cardSurface,
+            onSecondaryContainer = animatedPalette.onSurface,
+            tertiary = animatedPalette.tertiaryAccent,
+            onTertiary = animatedPalette.onAccent,
+            background = animatedPalette.primarySurface,
+            onBackground = animatedPalette.onSurface,
+            surface = animatedPalette.primarySurface,
+            onSurface = animatedPalette.onSurface,
+            surfaceVariant = animatedPalette.cardSurface,
+            onSurfaceVariant = animatedPalette.mutedInk,
+            outline = animatedPalette.outline,
+            outlineVariant = animatedPalette.bevelHighlight.copy(alpha = 0.65f)
+        )
+    }
 
     CompositionLocalProvider(LocalRetroPalette provides animatedPalette) {
         MaterialTheme(

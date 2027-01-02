@@ -17,6 +17,12 @@
     <string name="daily_mix_title">DAILY MIX 1</string>
     <string name="daily_mix_subtitle">Curated for you</string>
     <string name="search_hint">Artists, songs, lyrics…</string>
+    <string name="search_voice_cd">Voice search</string>
+    <string name="search_voice_listening">Listening…</string>
+    <string name="search_voice_prompt">Speak a song or singer name</string>
+    <string name="search_voice_cancel">Cancel</string>
+    <string name="search_voice_unavailable">Voice input is unavailable on this device.</string>
+    <string name="search_voice_retry">Did not hear anything. Tap the mic to retry.</string>
     <string name="search_empty_title">Spin Something Classic</string>
     <string name="search_empty_subtitle">Type a Hindi song, Bollywood movie, or artist name to stream full-length tracks.</string>
     <string name="library_liked">Liked</string>
@@ -39,4 +45,12 @@
     <string name="settings_reset">Reset Default</string>
     <string name="playback_channel_name">MineChord Playback</string>
     <string name="playback_channel_desc">Controls for active audio playback</string>
+    <string name="widget_mini_label">MineChord Mini Strip</string>
+    <string name="widget_mini_desc">Compact pixel player bar with art, progress &amp; controls</string>
+    <string name="widget_live_lyrics_label">MineChord Live Lyrics</string>
+    <string name="widget_live_lyrics_desc">Synced live karaoke lyrics right on your home screen</string>
+    <string name="widget_song_card_label">MineChord Song Card</string>
+    <string name="widget_song_card_desc">Full pixel song card with cover art, multi-line lyrics &amp; controls</string>
+    <string name="widget_compact_label">MineChord Cube</string>
+    <string name="widget_compact_desc">Compact 2x2 square pixel music cube with live play toggle</string>
 </resources>

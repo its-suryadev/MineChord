@@ -40,10 +40,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -87,6 +90,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.R
+import com.example.data.model.AlbumShelfState
+import com.example.data.model.AlbumSummary
 import com.example.data.model.LyricsState
 import com.example.data.model.PlaybackState
 import com.example.data.model.ShelfState
@@ -165,10 +170,21 @@ fun HomeScreen(
     onQuickSearch: (String) -> Unit,
     onRetryShelves: () -> Unit,
     bottomPadding: PaddingValues,
+    albumsShelf: AlbumShelfState = AlbumShelfState.Loading,
+    trendingAlbumsShelf: AlbumShelfState = AlbumShelfState.Loading,
+    albumDownloadProgress: Map<String, Pair<Int, Int>> = emptyMap(),
+    preferredLanguages: Set<String> = setOf("hindi"),
+    preferredCountry: String = "in",
+    onOpenAlbum: (AlbumSummary) -> Unit = {},
+    onQuickDownloadAlbum: (AlbumSummary) -> Unit = {},
+    onOpenPreferences: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val palette = LocalRetroPalette.current
     val currentId = playbackState.currentTrack?.id
+    val regionLabel = remember(preferredLanguages, preferredCountry) {
+        "${formatLanguageLabel(preferredLanguages)} · ${formatCountryLabel(preferredCountry)}"
+    }
     var selectedMood by remember { mutableStateOf("Chill") }
     val greeting = remember { currentGreeting() }
 
@@ -211,17 +227,15 @@ fun HomeScreen(
         ),
         verticalArrangement = Arrangement.spacedBy(22.dp)
     ) {
-        // Top Bar: New MineChord Pixel Emblem (Settings) + Big MineChord Wordmark + Refresh + Search
+        // Top Bar: MineChord Pixel Emblem (Settings) + Full Left-Aligned MineChord Wordmark + Refresh + Search
         item(key = "home_header") {
-            val headerAlpha = (1f - headerScrollOffset / 240f).coerceIn(0.25f, 1f)
-            val headerShift = headerScrollOffset * 0.20f
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 18.dp)
+                    .padding(horizontal = 12.dp)
                     .graphicsLayer {
-                        alpha = headerAlpha
-                        translationY = headerShift
+                        val scrollY = headerScrollOffset
+                        translationY = scrollY * 0.12f
                     }
                     .animateItem(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -229,12 +243,12 @@ fun HomeScreen(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.weight(1f)
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(50.dp)
+                            .size(48.dp)
                             .pixelInsetSlot(fillColor = Color(0xFF141517), pixelSize = 2.dp)
                             .clickable(onClick = onOpenSettings)
                             .testTag("home_avatar_btn"),
@@ -244,45 +258,65 @@ fun HomeScreen(
                             painter = painterResource(R.drawable.ic_minechord_badge),
                             contentDescription = "MineChord logo",
                             contentScale = ContentScale.Crop,
-                            modifier = Modifier.size(44.dp)
+                            modifier = Modifier.size(40.dp)
                         )
                     }
 
-                    Column {
+                    Column(
+                        horizontalAlignment = Alignment.Start,
+                        modifier = Modifier.weight(1f)
+                    ) {
                         Text(
                             text = stringResource(R.string.app_name),
                             style = MaterialTheme.typography.headlineLarge.copy(
-                                fontSize = 30.sp,
-                                lineHeight = 32.sp,
-                                fontWeight = FontWeight.Black,
-                                letterSpacing = (-0.5).sp,
+                                fontSize = 17.sp,
+                                lineHeight = 20.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = (-0.6).sp,
                                 shadow = androidx.compose.ui.graphics.Shadow(
                                     color = McObsidianInk,
-                                    offset = Offset(3f, 3f),
+                                    offset = Offset(2f, 2f),
                                     blurRadius = 0f
                                 )
                             ),
                             color = palette.accentHighlight,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                            softWrap = false,
+                            overflow = TextOverflow.Clip,
                             modifier = Modifier.testTag("home_brand_title")
                         )
-                        Text(
-                            text = "INDIA TRENDING · $todayLabel",
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontFamily = MonoFontFamily,
-                                letterSpacing = 1.1.sp
-                            ),
-                            color = palette.secondaryAccent,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier
+                                .clickable(onClick = onOpenPreferences)
+                                .padding(vertical = 2.dp)
+                                .testTag("home_preferences_chip")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Tune,
+                                contentDescription = "Change song type and country",
+                                tint = palette.secondaryAccent,
+                                modifier = Modifier.size(11.dp)
+                            )
+                            Text(
+                                text = "${regionLabel.uppercase(Locale.getDefault())} · $todayLabel",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = MonoFontFamily,
+                                    fontSize = 8.5.sp,
+                                    letterSpacing = 0.4.sp
+                                ),
+                                color = palette.secondaryAccent,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 }
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     MinecraftBevelButton(
                         onClick = onRetryShelves,
@@ -329,10 +363,10 @@ fun HomeScreen(
                     .animateItem()
             ) {
                 SectionHeader(
-                    eyebrow = "India First · Live Charts",
-                    title = "Trending in India",
-                    actionLabel = "See all",
-                    onActionClick = { onQuickSearch("top hindi songs 2026") },
+                    eyebrow = "$regionLabel · Live Charts",
+                    title = "Trending For You",
+                    actionLabel = "Change",
+                    onActionClick = onOpenPreferences,
                     modifier = Modifier.padding(horizontal = 18.dp)
                 )
                 when (trendingShelf) {
@@ -583,6 +617,42 @@ fun HomeScreen(
             }
         }
 
+        // Shelf: Trending Albums (live RSS + language boost with quick 48k Download button!)
+        item(key = "home_trending_albums_shelf") {
+            Box(
+                modifier = Modifier
+                    .scrollDepthMotion(listState = listState, itemKey = "home_trending_albums_shelf")
+            ) {
+                AlbumsShelfSection(
+                    eyebrow = "$regionLabel · 48k Low MB",
+                    title = "Trending Albums",
+                    state = trendingAlbumsShelf,
+                    albumDownloadProgress = albumDownloadProgress,
+                    onOpenAlbum = onOpenAlbum,
+                    onQuickDownloadAlbum = onQuickDownloadAlbum,
+                    onRetry = onRetryShelves
+                )
+            }
+        }
+
+        // Shelf: Top Albums (tap to open full Album Detail or tap Download for 48k offline!)
+        item(key = "home_albums_shelf") {
+            Box(
+                modifier = Modifier
+                    .scrollDepthMotion(listState = listState, itemKey = "home_albums_shelf")
+            ) {
+                AlbumsShelfSection(
+                    eyebrow = "Full Collections · Offline Ready",
+                    title = "Top Albums",
+                    state = albumsShelf,
+                    albumDownloadProgress = albumDownloadProgress,
+                    onOpenAlbum = onOpenAlbum,
+                    onQuickDownloadAlbum = onQuickDownloadAlbum,
+                    onRetry = onRetryShelves
+                )
+            }
+        }
+
         // Shelf: Recently Played (when user has history)
         if (recentTracks.isNotEmpty()) {
             item(key = "home_recent_shelf") {
@@ -694,6 +764,173 @@ private fun Modifier.scrollDepthMotion(
             rotationX = 0f
             translationY = 0f
             alpha = 1f
+        }
+    }
+}
+
+@Composable
+private fun AlbumsShelfSection(
+    eyebrow: String,
+    title: String,
+    state: AlbumShelfState,
+    albumDownloadProgress: Map<String, Pair<Int, Int>>,
+    onOpenAlbum: (AlbumSummary) -> Unit,
+    onQuickDownloadAlbum: (AlbumSummary) -> Unit,
+    onRetry: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalRetroPalette.current
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        SectionHeader(
+            eyebrow = eyebrow,
+            title = title,
+            actionLabel = if (state is AlbumShelfState.Error) "Retry" else null,
+            onActionClick = onRetry,
+            modifier = Modifier.padding(horizontal = 18.dp)
+        )
+        when (state) {
+            AlbumShelfState.Loading -> {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(180.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator(
+                        color = palette.accentHighlight,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(26.dp)
+                    )
+                }
+            }
+            is AlbumShelfState.Error -> {
+                FrostedGlassPanel(
+                    cornerRadius = 0.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 18.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = state.message,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.mutedInk,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        MinecraftBevelButton(
+                            onClick = onRetry,
+                            isAccent = true,
+                            modifier = Modifier.height(48.dp)
+                        ) {
+                            Text(
+                                text = "RETRY",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
+                                color = palette.onAccent,
+                                modifier = Modifier.padding(horizontal = 14.dp)
+                            )
+                        }
+                    }
+                }
+            }
+            is AlbumShelfState.Ready -> {
+                if (state.albums.isEmpty()) {
+                    Text(
+                        text = "No albums loaded yet. Tap refresh to retry.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.mutedInk,
+                        modifier = Modifier.padding(horizontal = 18.dp)
+                    )
+                } else {
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 18.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        items(state.albums, key = { "${title}_${it.id}_${it.name}" }) { album ->
+                            val albumKey = "album_${album.id.ifBlank { album.name.hashCode() }}"
+                            val dlProgress = albumDownloadProgress[albumKey]
+                            Surface(
+                                onClick = { onOpenAlbum(album) },
+                                shape = RectangleShape,
+                                color = Color.Transparent,
+                                modifier = Modifier
+                                    .width(156.dp)
+                                    .pixelBevelBorder(
+                                        fillColor = palette.cardSurface,
+                                        outerColor = McObsidianInk,
+                                        highlightColor = palette.bevelHighlight,
+                                        shadowColor = palette.bevelShadow,
+                                        pixelSize = 2.dp,
+                                        steppedCorners = true,
+                                        accentCornerColor = palette.secondaryAccent
+                                    )
+                                    .testTag("home_album_card_${album.id.hashCode()}")
+                            ) {
+                                Column(modifier = Modifier.padding(8.dp)) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .aspectRatio(1f)
+                                            .pixelInsetSlot(fillColor = palette.slotSurface, pixelSize = 1.5.dp)
+                                    ) {
+                                        AlbumArtwork(
+                                            url = album.artworkUrl,
+                                            contentDescription = "${album.name} album art",
+                                            cornerRadius = 0.dp,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.height(8.dp))
+                                    Text(
+                                        text = album.name,
+                                        style = MaterialTheme.typography.labelLarge.copy(
+                                            fontWeight = FontWeight.Bold
+                                        ),
+                                        color = palette.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = album.artist.ifBlank { "Album" },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = palette.secondaryAccent,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    val meta = when {
+                                        dlProgress != null -> "Saving ${dlProgress.first}/${dlProgress.second}…"
+                                        else -> buildString {
+                                            if (album.year.isNotBlank()) append(album.year)
+                                            if (album.songCount > 0) {
+                                                if (isNotEmpty()) append(" · ")
+                                                append("${album.songCount} tracks")
+                                            }
+                                        }
+                                    }
+                                    if (meta.isNotBlank()) {
+                                        Text(
+                                            text = meta,
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontFamily = MonoFontFamily,
+                                                fontSize = 10.sp
+                                            ),
+                                            color = if (dlProgress != null) McXpLime else palette.mutedInk,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -1309,44 +1546,44 @@ private fun LiveMiniWaveform(
     color: Color,
     modifier: Modifier = Modifier
 ) {
-    val transition = rememberInfiniteTransition(label = "miniWave")
-    val p1 by transition.animateFloat(
-        initialValue = 0.30f,
-        targetValue = 0.95f,
-        animationSpec = infiniteRepeatable(tween(420, easing = LinearEasing), RepeatMode.Reverse),
-        label = "w1"
-    )
-    val p2 by transition.animateFloat(
-        initialValue = 0.85f,
-        targetValue = 0.25f,
-        animationSpec = infiniteRepeatable(tween(360, easing = LinearEasing), RepeatMode.Reverse),
-        label = "w2"
-    )
-    val p3 by transition.animateFloat(
-        initialValue = 0.45f,
-        targetValue = 1.0f,
-        animationSpec = infiniteRepeatable(tween(500, easing = LinearEasing), RepeatMode.Reverse),
-        label = "w3"
-    )
-    val p4 by transition.animateFloat(
-        initialValue = 0.90f,
-        targetValue = 0.35f,
-        animationSpec = infiniteRepeatable(tween(390, easing = LinearEasing), RepeatMode.Reverse),
-        label = "w4"
-    )
-    val p5 by transition.animateFloat(
-        initialValue = 0.35f,
-        targetValue = 0.80f,
-        animationSpec = infiniteRepeatable(tween(460, easing = LinearEasing), RepeatMode.Reverse),
-        label = "w5"
-    )
+    val levels = if (isPlaying) {
+        val transition = rememberInfiniteTransition(label = "miniWave")
+        val p1 by transition.animateFloat(
+            initialValue = 0.30f,
+            targetValue = 0.95f,
+            animationSpec = infiniteRepeatable(tween(420, easing = LinearEasing), RepeatMode.Reverse),
+            label = "w1"
+        )
+        val p2 by transition.animateFloat(
+            initialValue = 0.85f,
+            targetValue = 0.25f,
+            animationSpec = infiniteRepeatable(tween(360, easing = LinearEasing), RepeatMode.Reverse),
+            label = "w2"
+        )
+        val p3 by transition.animateFloat(
+            initialValue = 0.45f,
+            targetValue = 1.0f,
+            animationSpec = infiniteRepeatable(tween(500, easing = LinearEasing), RepeatMode.Reverse),
+            label = "w3"
+        )
+        val p4 by transition.animateFloat(
+            initialValue = 0.90f,
+            targetValue = 0.35f,
+            animationSpec = infiniteRepeatable(tween(390, easing = LinearEasing), RepeatMode.Reverse),
+            label = "w4"
+        )
+        val p5 by transition.animateFloat(
+            initialValue = 0.35f,
+            targetValue = 0.80f,
+            animationSpec = infiniteRepeatable(tween(460, easing = LinearEasing), RepeatMode.Reverse),
+            label = "w5"
+        )
+        listOf(p1, p2, p3, p4, p5)
+    } else {
+        listOf(0.35f, 0.60f, 0.90f, 0.55f, 0.32f)
+    }
 
     Canvas(modifier = modifier) {
-        val levels = if (isPlaying) {
-            listOf(p1, p2, p3, p4, p5)
-        } else {
-            listOf(0.35f, 0.60f, 0.90f, 0.55f, 0.32f)
-        }
         val barWidth = size.width / (levels.size * 1.8f)
         val gap = (size.width - barWidth * levels.size) / (levels.size - 1).coerceAtLeast(1)
         levels.forEachIndexed { i, frac ->
@@ -1572,25 +1809,20 @@ private fun Depth3DSongCarousel(
             val track = tracks[page]
             val isCurrent = track.id == currentTrackId
 
-            val rawPageOffset = (pagerState.currentPage - page) + pagerState.currentPageOffsetFraction
-            val absOffset = abs(rawPageOffset).coerceIn(0f, 1.5f)
-            val focus = (1f - absOffset).coerceIn(0f, 1f)
-
-            val scale = 0.78f + 0.22f * focus
-            val rotY = (rawPageOffset * -28f).coerceIn(-34f, 34f)
-            val alpha = 0.48f + 0.52f * focus
-            val transY = (1f - focus) * 24f
-
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
+                        val rawPageOffset = (pagerState.currentPage - page) + pagerState.currentPageOffsetFraction
+                        val absOffset = abs(rawPageOffset).coerceIn(0f, 1.5f)
+                        val focus = (1f - absOffset).coerceIn(0f, 1f)
+                        val s = 0.78f + 0.22f * focus
                         cameraDistance = 15f * density
-                        scaleX = scale
-                        scaleY = scale
-                        rotationY = rotY
-                        translationY = transY
-                        this.alpha = alpha
+                        scaleX = s
+                        scaleY = s
+                        rotationY = (rawPageOffset * -28f).coerceIn(-34f, 34f)
+                        translationY = (1f - focus) * 24f
+                        this.alpha = 0.48f + 0.52f * focus
                         transformOrigin = TransformOrigin.Center
                     }
                     .pixelBevelBorder(
@@ -1702,28 +1934,34 @@ private fun Depth3DSongCarousel(
                         )
                     }
 
-                    if (focus > 0.55f) {
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Box(
-                            modifier = Modifier
-                                .size(38.dp)
-                                .pixelBevelBorder(
-                                    fillColor = palette.accent,
-                                    outerColor = McObsidianInk,
-                                    highlightColor = palette.accentHighlight,
-                                    shadowColor = palette.accentShadow,
-                                    pixelSize = 2.dp,
-                                    steppedCorners = true
-                                ),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = if (isCurrent && isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                contentDescription = if (isCurrent && isPlaying) "Pause" else "Play",
-                                tint = palette.onAccent,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .graphicsLayer {
+                                val rawPageOffset = (pagerState.currentPage - page) + pagerState.currentPageOffsetFraction
+                                val f = (1f - abs(rawPageOffset).coerceIn(0f, 1.5f)).coerceIn(0f, 1f)
+                                val vis = ((f - 0.35f) / 0.45f).coerceIn(0f, 1f)
+                                alpha = vis
+                                scaleX = 0.72f + 0.28f * vis
+                                scaleY = 0.72f + 0.28f * vis
+                            }
+                            .pixelBevelBorder(
+                                fillColor = palette.accent,
+                                outerColor = McObsidianInk,
+                                highlightColor = palette.accentHighlight,
+                                shadowColor = palette.accentShadow,
+                                pixelSize = 2.dp,
+                                steppedCorners = true
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = if (isCurrent && isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            contentDescription = if (isCurrent && isPlaying) "Pause" else "Play",
+                            tint = palette.onAccent,
+                            modifier = Modifier.size(20.dp)
+                        )
                     }
                 }
             }

@@ -246,25 +246,30 @@ fun EqualizerBars(
     isPlaying: Boolean,
     modifier: Modifier = Modifier
 ) {
-    val transition = rememberInfiniteTransition(label = "eq")
-    val bar1 by transition.animateFloat(
-        initialValue = 0.25f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(420, easing = LinearEasing), RepeatMode.Reverse),
-        label = "b1"
-    )
-    val bar2 by transition.animateFloat(
-        initialValue = 0.85f,
-        targetValue = 0.25f,
-        animationSpec = infiniteRepeatable(tween(340, easing = LinearEasing), RepeatMode.Reverse),
-        label = "b2"
-    )
-    val bar3 by transition.animateFloat(
-        initialValue = 0.45f,
-        targetValue = 0.95f,
-        animationSpec = infiniteRepeatable(tween(500, easing = LinearEasing), RepeatMode.Reverse),
-        label = "b3"
-    )
+    val levels = if (isPlaying) {
+        val transition = rememberInfiniteTransition(label = "eq")
+        val bar1 by transition.animateFloat(
+            initialValue = 0.25f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(tween(420, easing = LinearEasing), RepeatMode.Reverse),
+            label = "b1"
+        )
+        val bar2 by transition.animateFloat(
+            initialValue = 0.85f,
+            targetValue = 0.25f,
+            animationSpec = infiniteRepeatable(tween(340, easing = LinearEasing), RepeatMode.Reverse),
+            label = "b2"
+        )
+        val bar3 by transition.animateFloat(
+            initialValue = 0.45f,
+            targetValue = 0.95f,
+            animationSpec = infiniteRepeatable(tween(500, easing = LinearEasing), RepeatMode.Reverse),
+            label = "b3"
+        )
+        listOf(bar1, bar2, bar3)
+    } else {
+        listOf(0.4f, 0.6f, 0.4f)
+    }
 
     val palette = LocalRetroPalette.current
     Row(
@@ -272,7 +277,6 @@ fun EqualizerBars(
         horizontalArrangement = Arrangement.spacedBy(2.dp),
         verticalAlignment = Alignment.Bottom
     ) {
-        val levels = if (isPlaying) listOf(bar1, bar2, bar3) else listOf(0.4f, 0.6f, 0.4f)
         levels.forEach { frac ->
             val litBlocks = (frac * 4).toInt().coerceIn(1, 4)
             Column(
@@ -688,13 +692,6 @@ fun MiniPlayerBar(
 ) {
     val track = playbackState.currentTrack ?: return
     val palette = LocalRetroPalette.current
-    val livePositionMs = rememberLivePlaybackPositionMs(playbackState)
-    val progress = if (playbackState.durationMs > 0L) {
-        (livePositionMs.toFloat() / playbackState.durationMs.toFloat()).coerceIn(0f, 1f)
-    } else 0f
-    val liveLine = remember(lyricsState, livePositionMs) {
-        activeLyricSnippet(lyricsState, livePositionMs)?.first
-    }
 
     val density = LocalDensity.current
     val slideUpThresholdPx = with(density) { 44.dp.toPx() }
@@ -875,15 +872,15 @@ fun MiniPlayerBar(
                 AnimatedContent(
                     targetState = track,
                     transitionSpec = {
-                        val dir = skipDirection
+                        val dir = playbackState.lastSkipDirection.let { if (it < 0) -1 else 1 }
                         (slideInHorizontally(
-                            initialOffsetX = { w -> dir * (w / 2) },
-                            animationSpec = spring(dampingRatio = 0.82f, stiffness = Spring.StiffnessMediumLow)
+                            initialOffsetX = { w -> dir * (w * 0.85f).toInt() },
+                            animationSpec = spring(dampingRatio = 0.84f, stiffness = Spring.StiffnessMediumLow)
                         ) + fadeIn(tween(180))) togetherWith
                             (slideOutHorizontally(
-                                targetOffsetX = { w -> -dir * (w / 2) },
-                                animationSpec = tween(150)
-                            ) + fadeOut(tween(130)))
+                                targetOffsetX = { w -> -dir * (w * 0.85f).toInt() },
+                                animationSpec = tween(190)
+                            ) + fadeOut(tween(150)))
                     },
                     modifier = Modifier.weight(1f),
                     label = "miniTrackSlide"
@@ -916,27 +913,21 @@ fun MiniPlayerBar(
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = titleModifier
                             )
-                            Text(
-                                text = if (shownTrack.id == track.id && !liveLine.isNullOrBlank() && playbackState.isPlaying) {
-                                    liveLine
-                                } else {
-                                    shownTrack.displayArtist
-                                },
-                                style = MaterialTheme.typography.bodySmall.copy(
-                                    fontWeight = if (shownTrack.id == track.id && !liveLine.isNullOrBlank() && playbackState.isPlaying) {
-                                        FontWeight.Bold
-                                    } else {
-                                        FontWeight.Normal
-                                    }
-                                ),
-                                color = if (shownTrack.id == track.id && !liveLine.isNullOrBlank() && playbackState.isPlaying) {
-                                    palette.accentHighlight
-                                } else {
-                                    palette.secondaryAccent
-                                },
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            if (shownTrack.id == track.id && playbackState.isPlaying) {
+                                MiniPlayerLiveSubtitle(
+                                    playbackState = playbackState,
+                                    lyricsState = lyricsState,
+                                    fallbackArtist = shownTrack.displayArtist
+                                )
+                            } else {
+                                Text(
+                                    text = shownTrack.displayArtist,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = palette.secondaryAccent,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
                 }
@@ -996,10 +987,9 @@ fun MiniPlayerBar(
                 }
             }
 
-            // Segmented cover-colored XP progress bar along the bottom edge of the song bar
-            MinecraftXpBarIndicator(
-                fraction = progress,
-                segments = 26,
+            // Isolated segmented cover-colored XP progress bar (never recomposes parent MiniPlayerBar)
+            MiniPlayerXpProgress(
+                playbackState = playbackState,
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 4.dp)
@@ -1008,6 +998,45 @@ fun MiniPlayerBar(
             )
         }
     }
+}
+
+@Composable
+private fun MiniPlayerLiveSubtitle(
+    playbackState: PlaybackState,
+    lyricsState: LyricsState,
+    fallbackArtist: String
+) {
+    val palette = LocalRetroPalette.current
+    val tickPosMs = rememberThrottledPlaybackPositionMs(playbackState, intervalMs = 240L)
+    val liveLine = remember(lyricsState, tickPosMs) {
+        activeLyricSnippet(lyricsState, tickPosMs)?.first
+    }
+    val hasLyric = !liveLine.isNullOrBlank()
+    Text(
+        text = if (hasLyric) liveLine!! else fallbackArtist,
+        style = MaterialTheme.typography.bodySmall.copy(
+            fontWeight = if (hasLyric) FontWeight.Bold else FontWeight.Normal
+        ),
+        color = if (hasLyric) palette.accentHighlight else palette.secondaryAccent,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis
+    )
+}
+
+@Composable
+private fun MiniPlayerXpProgress(
+    playbackState: PlaybackState,
+    modifier: Modifier = Modifier
+) {
+    val tickPosMs = rememberThrottledPlaybackPositionMs(playbackState, intervalMs = 250L)
+    val progress = if (playbackState.durationMs > 0L) {
+        (tickPosMs.toFloat() / playbackState.durationMs.toFloat()).coerceIn(0f, 1f)
+    } else 0f
+    MinecraftXpBarIndicator(
+        fraction = progress,
+        segments = 26,
+        modifier = modifier
+    )
 }
 
 @Composable

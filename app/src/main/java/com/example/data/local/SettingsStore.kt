@@ -17,9 +17,9 @@ class SettingsStore(private val context: Context) {
         prefs[KEY_API_BASE_URL]?.takeIf { it.isNotBlank() } ?: DEFAULT_API_BASE_URL
     }
 
-    val downloadQuality: Flow<String> = context.sargamDataStore.data.map { prefs ->
-        prefs[KEY_DOWNLOAD_QUALITY]?.takeIf { it in SUPPORTED_DOWNLOAD_QUALITIES }
-            ?: DEFAULT_DOWNLOAD_QUALITY
+    // Always download songs in low-MB 48kbps mode
+    val downloadQuality: Flow<String> = context.sargamDataStore.data.map {
+        DEFAULT_DOWNLOAD_QUALITY
     }
 
     val glassBlurLevel: Flow<GlassBlurLevel> = context.sargamDataStore.data.map { prefs ->
@@ -28,6 +28,28 @@ class SettingsStore(private val context: Context) {
 
     val voiceChangerEnabled: Flow<Boolean> = context.sargamDataStore.data.map { prefs ->
         prefs[KEY_VOICE_CHANGER_ENABLED] ?: false
+    }
+
+    val dynamicIslandEnabled: Flow<Boolean> = context.sargamDataStore.data.map { prefs ->
+        prefs[KEY_DYNAMIC_ISLAND_ENABLED] ?: true
+    }
+
+    val hasCompletedOnboarding: Flow<Boolean> = context.sargamDataStore.data.map { prefs ->
+        prefs[KEY_ONBOARDING_DONE] ?: false
+    }
+
+    val preferredLanguages: Flow<Set<String>> = context.sargamDataStore.data.map { prefs ->
+        val raw = prefs[KEY_PREFERRED_LANGUAGES].orEmpty()
+        raw.split(",")
+            .map { it.trim().lowercase() }
+            .filter { it.isNotBlank() }
+            .toSet()
+            .ifEmpty { setOf(DEFAULT_LANGUAGE) }
+    }
+
+    val preferredCountry: Flow<String> = context.sargamDataStore.data.map { prefs ->
+        prefs[KEY_PREFERRED_COUNTRY]?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
+            ?: DEFAULT_COUNTRY
     }
 
     suspend fun setApiBaseUrl(url: String) {
@@ -43,10 +65,9 @@ class SettingsStore(private val context: Context) {
         }
     }
 
-    suspend fun setDownloadQuality(quality: String) {
-        val valid = quality.takeIf { it in SUPPORTED_DOWNLOAD_QUALITIES } ?: DEFAULT_DOWNLOAD_QUALITY
+    suspend fun setDownloadQuality(@Suppress("UNUSED_PARAMETER") quality: String) {
         context.sargamDataStore.edit { prefs ->
-            prefs[KEY_DOWNLOAD_QUALITY] = valid
+            prefs[KEY_DOWNLOAD_QUALITY] = DEFAULT_DOWNLOAD_QUALITY
         }
     }
 
@@ -62,14 +83,39 @@ class SettingsStore(private val context: Context) {
         }
     }
 
+    suspend fun setDynamicIslandEnabled(enabled: Boolean) {
+        context.sargamDataStore.edit { prefs ->
+            prefs[KEY_DYNAMIC_ISLAND_ENABLED] = enabled
+        }
+    }
+
+    suspend fun saveMusicPreferences(languages: Set<String>, countryCode: String) {
+        val cleanLangs = languages.map { it.trim().lowercase() }
+            .filter { it.isNotBlank() }
+            .ifEmpty { listOf(DEFAULT_LANGUAGE) }
+            .joinToString(",")
+        val cleanCountry = countryCode.trim().lowercase().ifBlank { DEFAULT_COUNTRY }
+        context.sargamDataStore.edit { prefs ->
+            prefs[KEY_PREFERRED_LANGUAGES] = cleanLangs
+            prefs[KEY_PREFERRED_COUNTRY] = cleanCountry
+            prefs[KEY_ONBOARDING_DONE] = true
+        }
+    }
+
     companion object {
         const val DEFAULT_API_BASE_URL = "https://saavnx.vercel.app"
-        const val DEFAULT_DOWNLOAD_QUALITY = "96kbps"
-        val SUPPORTED_DOWNLOAD_QUALITIES = listOf("48kbps", "96kbps", "160kbps", "320kbps")
+        const val DEFAULT_DOWNLOAD_QUALITY = "48kbps"
+        const val DEFAULT_LANGUAGE = "hindi"
+        const val DEFAULT_COUNTRY = "in"
+        val SUPPORTED_DOWNLOAD_QUALITIES = listOf("48kbps")
         private val KEY_API_BASE_URL = stringPreferencesKey("api_base_url")
         private val KEY_DOWNLOAD_QUALITY = stringPreferencesKey("download_quality")
         private val KEY_GLASS_BLUR_LEVEL = stringPreferencesKey("glass_blur_level")
         private val KEY_VOICE_CHANGER_ENABLED = booleanPreferencesKey("voice_changer_enabled")
+        private val KEY_DYNAMIC_ISLAND_ENABLED = booleanPreferencesKey("dynamic_island_enabled")
+        private val KEY_ONBOARDING_DONE = booleanPreferencesKey("onboarding_done")
+        private val KEY_PREFERRED_LANGUAGES = stringPreferencesKey("preferred_languages")
+        private val KEY_PREFERRED_COUNTRY = stringPreferencesKey("preferred_country")
 
         fun normalizeBaseUrl(raw: String): String {
             val trimmed = raw.trim().trimEnd('/')

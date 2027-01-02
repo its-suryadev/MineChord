@@ -121,7 +121,7 @@ fun rememberLivePlaybackPositionMs(playbackState: PlaybackState): Long {
 
         while (true) {
             withFrameNanos {
-                val delta = (SystemClock.elapsedRealtime() - anchorElapsed).coerceIn(0L, 350L)
+                val delta = (SystemClock.elapsedRealtime() - anchorElapsed).coerceIn(0L, 650L)
                 val extrapolated = basePos + delta
                 livePosMs = if (safeDuration > 0L) extrapolated.coerceIn(0L, safeDuration) else extrapolated
             }
@@ -129,6 +129,50 @@ fun rememberLivePlaybackPositionMs(playbackState: PlaybackState): Long {
     }
 
     return livePosMs
+}
+
+/**
+ * Low-overhead playback clock for compact UI surfaces (e.g. MiniPlayerBar) that do not
+ * need 60fps recomposition, keeping scrolling and navigation locked at 60fps+.
+ */
+@Composable
+fun rememberThrottledPlaybackPositionMs(
+    playbackState: PlaybackState,
+    intervalMs: Long = 220L
+): Long {
+    val safeDuration = playbackState.durationMs.coerceAtLeast(0L)
+    var tickPosMs by remember(playbackState.currentTrack?.id) {
+        mutableLongStateOf(playbackState.positionMs.coerceAtLeast(0L))
+    }
+
+    LaunchedEffect(
+        playbackState.currentTrack?.id,
+        playbackState.isPlaying,
+        playbackState.isBuffering,
+        playbackState.positionMs,
+        playbackState.positionAnchorElapsedMs,
+        safeDuration,
+        intervalMs
+    ) {
+        val basePos = playbackState.positionMs.coerceAtLeast(0L)
+        tickPosMs = if (safeDuration > 0L) basePos.coerceAtMost(safeDuration) else basePos
+        if (!playbackState.isPlaying || playbackState.isBuffering) {
+            return@LaunchedEffect
+        }
+        val anchorElapsed = if (playbackState.positionAnchorElapsedMs > 0L) {
+            playbackState.positionAnchorElapsedMs
+        } else {
+            SystemClock.elapsedRealtime()
+        }
+        while (true) {
+            kotlinx.coroutines.delay(intervalMs)
+            val delta = (SystemClock.elapsedRealtime() - anchorElapsed).coerceIn(0L, 650L)
+            val extrapolated = basePos + delta
+            tickPosMs = if (safeDuration > 0L) extrapolated.coerceIn(0L, safeDuration) else extrapolated
+        }
+    }
+
+    return tickPosMs
 }
 
 data class LiveLyricSyncState(

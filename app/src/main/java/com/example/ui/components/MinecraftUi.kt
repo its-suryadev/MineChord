@@ -33,13 +33,17 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -179,6 +183,7 @@ fun DrawScope.drawBrokenPixelFrame(
 
 /**
  * Modifier for thin broken/fragmented pixel borders (replacing solid Modifier.border).
+ * Geometry is baked once per size/parameter change via [drawWithCache] into batched [Path]s.
  */
 fun Modifier.brokenPixelOutline(
     color: Color = McObsidianInk,
@@ -186,15 +191,91 @@ fun Modifier.brokenPixelOutline(
     seed: Int = 31,
     gapChancePercent: Int = 28,
     drawCrumbs: Boolean = false
-): Modifier = this.drawWithContent {
-    drawContent()
-    drawBrokenPixelFrame(
-        color = color,
-        pixelSizePx = pixelSize.toPx(),
-        seed = seed,
-        gapChancePercent = gapChancePercent,
-        drawCrumbs = drawCrumbs
-    )
+): Modifier = this.drawWithCache {
+    val p = pixelSize.toPx().coerceAtLeast(1.25f)
+    val w = size.width
+    val h = size.height
+    val mainPath = Path()
+    val crumbPath = if (drawCrumbs) Path() else null
+
+    if (w >= p * 2f && h >= p * 2f) {
+        val step = (p * 1.9f).coerceAtLeast(2.5f)
+        val right = w - p
+        val bottom = h - p
+
+        var idx = 0
+        var x = p
+        while (x < w - p * 1.2f) {
+            val hVal = pixelHash(idx, 0, seed)
+            val bucket = hVal % 100
+            val segW = (if (bucket % 3 == 0) p * 2.1f else p * 1.35f).coerceAtMost((w - p) - x)
+            if (segW > 0.5f) {
+                if (bucket >= gapChancePercent) {
+                    val yOff = if (bucket > 84) p * 0.65f else 0f
+                    mainPath.addRect(Rect(x, yOff, x + segW, yOff + p))
+                } else if (crumbPath != null && bucket < 11) {
+                    crumbPath.addRect(Rect(x + p * 0.2f, -p * 0.85f, x + p * 1.05f, 0f))
+                }
+            }
+            x += step + (hVal % 3) * (p * 0.35f)
+            idx++
+        }
+
+        idx = 0
+        x = p
+        while (x < w - p * 1.2f) {
+            val hVal = pixelHash(idx, 1, seed)
+            val bucket = hVal % 100
+            val segW = (if (bucket % 3 == 0) p * 2.2f else p * 1.35f).coerceAtMost((w - p) - x)
+            if (segW > 0.5f) {
+                if (bucket >= gapChancePercent) {
+                    val yOff = if (bucket > 82) -p * 0.65f else 0f
+                    mainPath.addRect(Rect(x, bottom + yOff, x + segW, bottom + yOff + p))
+                } else if (crumbPath != null && bucket < 11) {
+                    crumbPath.addRect(Rect(x, bottom + p * 0.95f, x + p * 0.85f, bottom + p * 1.8f))
+                }
+            }
+            x += step + (hVal % 3) * (p * 0.35f)
+            idx++
+        }
+
+        idx = 0
+        var y = p
+        while (y < h - p * 1.2f) {
+            val hVal = pixelHash(idx, 2, seed)
+            val bucket = hVal % 100
+            val segH = (if (bucket % 2 == 0) p * 1.9f else p * 1.25f).coerceAtMost((h - p) - y)
+            if (segH > 0.5f && bucket >= gapChancePercent) {
+                val xOff = if (bucket > 84) p * 0.6f else 0f
+                mainPath.addRect(Rect(xOff, y, xOff + p, y + segH))
+            }
+            y += step + (hVal % 2) * (p * 0.4f)
+            idx++
+        }
+
+        idx = 0
+        y = p
+        while (y < h - p * 1.2f) {
+            val hVal = pixelHash(idx, 3, seed)
+            val bucket = hVal % 100
+            val segH = (if (bucket % 2 == 0) p * 1.9f else p * 1.25f).coerceAtMost((h - p) - y)
+            if (segH > 0.5f && bucket >= gapChancePercent) {
+                val xOff = if (bucket > 84) -p * 0.6f else 0f
+                mainPath.addRect(Rect(right + xOff, y, right + xOff + p, y + segH))
+            }
+            y += step + (hVal % 2) * (p * 0.4f)
+            idx++
+        }
+    }
+
+    val crumbColor = color.copy(alpha = 0.72f)
+    onDrawWithContent {
+        drawContent()
+        drawPath(mainPath, color)
+        if (crumbPath != null) {
+            drawPath(crumbPath, crumbColor)
+        }
+    }
 }
 
 /**
@@ -410,6 +491,8 @@ fun DrawScope.drawPixelBevelBorder(
 
 /**
  * Modifier adding an authentic broken-pixel Minecraft beveled frame around any rectangular composable.
+ * Bakes all pixel chunks into batched [Path]s once per size/color change via [drawWithCache]
+ * so scrolling and animations incur near-zero CPU/GPU draw-call overhead.
  */
 fun Modifier.pixelBevelBorder(
     fillColor: Color = McStonePanel,
@@ -420,84 +503,283 @@ fun Modifier.pixelBevelBorder(
     steppedCorners: Boolean = true,
     accentCornerColor: Color? = null,
     pixelNotches: Boolean = false
-): Modifier = this
-    .drawBehind {
-        val p = pixelSize.toPx()
-        val inset = if (steppedCorners) p else 0f
-        drawRect(
-            color = fillColor,
-            topLeft = Offset(inset, inset),
-            size = Size((size.width - inset * 2f).coerceAtLeast(0f), (size.height - inset * 2f).coerceAtLeast(0f))
-        )
+): Modifier = this.drawWithCache {
+    val w = size.width
+    val h = size.height
+    val p = pixelSize.toPx().coerceAtLeast(1.5f)
+    val inset = if (steppedCorners) p else 0f
+
+    val outerPath = Path()
+    val outerSoftPath = Path()
+    val highlightPath = Path()
+    val highlightSoftPath = Path()
+    val shadowPath = Path()
+    val shadowSoftPath = Path()
+    val accentPath = if (accentCornerColor != null) Path() else null
+    val accentSoftPath = if (accentCornerColor != null) Path() else null
+
+    if (w < p * 6f || h < p * 6f) {
+        val step = (p * 1.9f).coerceAtLeast(2.5f)
+        var idx = 0
+        var x = p
+        while (x < w - p * 1.2f) {
+            val hv = pixelHash(idx, 0, 17)
+            val b = hv % 100
+            val sw = (if (b % 3 == 0) p * 2.1f else p * 1.35f).coerceAtMost((w - p) - x)
+            if (sw > 0.5f && b >= 25) {
+                outerPath.addRect(Rect(x, 0f, x + sw, p))
+                outerPath.addRect(Rect(x, h - p, x + sw, h))
+            }
+            x += step
+            idx++
+        }
+        idx = 0
+        var y = p
+        while (y < h - p * 1.2f) {
+            val hv = pixelHash(idx, 2, 17)
+            val b = hv % 100
+            val sh = (if (b % 2 == 0) p * 1.9f else p * 1.25f).coerceAtMost((h - p) - y)
+            if (sh > 0.5f && b >= 25) {
+                outerPath.addRect(Rect(0f, y, p, y + sh))
+                outerPath.addRect(Rect(w - p, y, w, y + sh))
+            }
+            y += step
+            idx++
+        }
+    } else {
+        val cornerInset = if (steppedCorners) p * 1.4f else p * 0.6f
+        val edgeSeed = ((w.toInt() * 7 + h.toInt() * 13) % 997) + if (pixelNotches) 53 else 11
+        val step = p * (if (pixelNotches) 2.55f else 2.4f)
+        val gapCutoff = if (pixelNotches) 26 else 22
+
+        // 1. TOP EDGE
+        var idx = 0
+        var x = cornerInset
+        while (x < w - cornerInset - p * 0.8f) {
+            val hv = pixelHash(idx, 10, edgeSeed)
+            val b = hv % 100
+            val segW = (when {
+                b > 76 -> p * 2.6f
+                b > 35 -> p * 1.85f
+                else -> p * 1.1f
+            }).coerceAtMost((w - cornerInset) - x)
+            if (segW > 0.5f) {
+                when {
+                    b < gapCutoff -> {
+                        if (b < 9) {
+                            highlightSoftPath.addRect(Rect(x, p * 0.9f, x + p * 0.95f, p * 1.85f))
+                        } else if (pixelNotches && b in 12..18) {
+                            val target = accentSoftPath ?: highlightSoftPath
+                            target.addRect(Rect(x + p * 0.25f, -p * 0.7f, x + p * 1.15f, p * 0.2f))
+                        }
+                    }
+                    b > 86 -> {
+                        outerPath.addRect(Rect(x, 0f, x + segW, p))
+                        highlightPath.addRect(Rect(x, p, x + segW * 0.85f, p * 2f))
+                        outerSoftPath.addRect(Rect(x, p * 2f, x + p, p * 3f))
+                    }
+                    else -> {
+                        outerPath.addRect(Rect(x, 0f, x + segW, p))
+                        if (b % 4 != 0) {
+                            val hx = x + (if (b % 2 == 0) 0f else p * 0.25f)
+                            val hw = (segW - p * 0.15f).coerceAtLeast(p * 0.8f)
+                            highlightPath.addRect(Rect(hx, p, hx + hw, p * 2f))
+                        }
+                    }
+                }
+            }
+            x += step + (hv % 3) * (p * 0.35f)
+            idx++
+        }
+
+        // 2. BOTTOM EDGE
+        idx = 0
+        x = cornerInset
+        while (x < w - cornerInset - p * 0.8f) {
+            val hv = pixelHash(idx, 20, edgeSeed)
+            val b = hv % 100
+            val segW = (when {
+                b > 74 -> p * 2.5f
+                b > 32 -> p * 1.8f
+                else -> p * 1.15f
+            }).coerceAtMost((w - cornerInset) - x)
+            if (segW > 0.5f) {
+                when {
+                    b < gapCutoff -> {
+                        if (b < 10) {
+                            shadowSoftPath.addRect(Rect(x, h - p * 1.85f, x + p * 0.95f, h - p * 0.9f))
+                        } else if (pixelNotches && b in 12..19) {
+                            outerSoftPath.addRect(Rect(x + p * 0.2f, h + p * 0.1f, x + p * 1.15f, h + p * 1.05f))
+                        }
+                    }
+                    b > 85 -> {
+                        outerPath.addRect(Rect(x, h - p, x + segW, h))
+                        shadowPath.addRect(Rect(x, h - p * 2f, x + segW, h - p))
+                        highlightSoftPath.addRect(Rect(x + p * 0.2f, h - p * 3f, x + p * 1.2f, h - p * 2f))
+                    }
+                    else -> {
+                        outerPath.addRect(Rect(x, h - p, x + segW, h))
+                        if (b % 4 != 1) {
+                            val sw = (segW - p * 0.15f).coerceAtLeast(p * 0.8f)
+                            shadowPath.addRect(Rect(x, h - p * 2f, x + sw, h - p))
+                        }
+                    }
+                }
+            }
+            x += step + (hv % 3) * (p * 0.35f)
+            idx++
+        }
+
+        // 3. LEFT EDGE
+        idx = 0
+        var y = cornerInset
+        while (y < h - cornerInset - p * 0.8f) {
+            val hv = pixelHash(idx, 30, edgeSeed)
+            val b = hv % 100
+            val segH = (if (b > 58) p * 2.1f else p * 1.25f).coerceAtMost((h - cornerInset) - y)
+            if (segH > 0.5f) {
+                if (b >= gapCutoff + 2) {
+                    outerPath.addRect(Rect(0f, y, p, y + segH))
+                    if (b % 3 != 0) {
+                        highlightPath.addRect(Rect(p, y, p * 2f, y + segH * 0.88f))
+                    }
+                } else if (b < 9) {
+                    highlightSoftPath.addRect(Rect(p * 0.8f, y, p * 1.7f, y + p * 0.9f))
+                }
+            }
+            y += step + (hv % 2) * (p * 0.45f)
+            idx++
+        }
+
+        // 4. RIGHT EDGE
+        idx = 0
+        y = cornerInset
+        while (y < h - cornerInset - p * 0.8f) {
+            val hv = pixelHash(idx, 40, edgeSeed)
+            val b = hv % 100
+            val segH = (if (b > 58) p * 2.1f else p * 1.25f).coerceAtMost((h - cornerInset) - y)
+            if (segH > 0.5f) {
+                if (b >= gapCutoff + 2) {
+                    outerPath.addRect(Rect(w - p, y, w, y + segH))
+                    if (b % 3 != 1) {
+                        shadowPath.addRect(Rect(w - p * 2f, y, w - p, y + segH * 0.88f))
+                    }
+                } else if (b < 9) {
+                    shadowSoftPath.addRect(Rect(w - p * 1.75f, y, w - p * 0.85f, y + p * 0.9f))
+                }
+            }
+            y += step + (hv % 2) * (p * 0.45f)
+            idx++
+        }
+
+        // 5. Stepped corner clusters
         if (steppedCorners) {
-            drawRect(
-                color = fillColor,
-                topLeft = Offset(p * 2f, p),
-                size = Size((size.width - p * 4f).coerceAtLeast(0f), (size.height - p * 2f).coerceAtLeast(0f))
-            )
+            outerPath.addRect(Rect(p, p, p * 2f, p * 2f))
+            highlightPath.addRect(Rect(p * 2f, p, p * 3f, p * 2f))
+            outerPath.addRect(Rect(w - p * 2f, p, w - p, p * 2f))
+            outerSoftPath.addRect(Rect(w - p, p * 2f, w - p * 0.15f, p * 2.85f))
+            outerPath.addRect(Rect(p, h - p * 2f, p * 2f, h - p))
+            shadowPath.addRect(Rect(p * 2f, h - p * 2f, p * 3f, h - p))
+            outerPath.addRect(Rect(w - p * 2f, h - p * 2f, w - p, h - p))
+            shadowPath.addRect(Rect(w - p * 3f, h - p * 2f, w - p * 2f, h - p))
+        }
+
+        // 6. Optional corner rivets
+        if (accentPath != null && accentSoftPath != null) {
+            val rivet = p * 1.05f
+            val rIn = p * 2.1f
+            accentPath.addRect(Rect(rIn, rIn, rIn + rivet, rIn + rivet))
+            accentSoftPath.addRect(Rect(w - rIn - rivet, rIn, w - rIn, rIn + rivet))
+            accentSoftPath.addRect(Rect(rIn, h - rIn - rivet, rIn + rivet, h - rIn))
+            accentPath.addRect(Rect(w - rIn - rivet, h - rIn - rivet, w - rIn, h - rIn))
+            if (pixelNotches && w > p * 24f) {
+                accentSoftPath.addRect(Rect(w * 0.28f, p * 1.15f, w * 0.28f + p, p * 2.15f))
+                accentSoftPath.addRect(Rect(w * 0.67f, h - p * 2.15f, w * 0.67f + p, h - p * 1.15f))
+            }
         }
     }
-    .drawWithContent {
+
+    val fillW = (w - inset * 2f).coerceAtLeast(0f)
+    val fillH = (h - inset * 2f).coerceAtLeast(0f)
+    val innerTopLeft = Offset(inset, inset)
+    val innerSize = Size(fillW, fillH)
+    val outerSoftColor = outerColor.copy(alpha = 0.55f)
+    val highlightSoftColor = highlightColor.copy(alpha = 0.50f)
+    val shadowSoftColor = shadowColor.copy(alpha = 0.72f)
+    val accentSoftColor = accentCornerColor?.copy(alpha = 0.75f)
+
+    onDrawWithContent {
+        drawRect(color = fillColor, topLeft = innerTopLeft, size = innerSize)
         drawContent()
-        drawPixelBevelBorder(
-            outerColor = outerColor,
-            highlightColor = highlightColor,
-            shadowColor = shadowColor,
-            pixelSizePx = pixelSize.toPx(),
-            steppedCorners = steppedCorners,
-            accentEdgeColor = accentCornerColor,
-            innerNotchBorder = pixelNotches
-        )
+        drawPath(outerPath, outerColor)
+        drawPath(outerSoftPath, outerSoftColor)
+        drawPath(highlightPath, highlightColor)
+        drawPath(highlightSoftPath, highlightSoftColor)
+        drawPath(shadowPath, shadowColor)
+        drawPath(shadowSoftPath, shadowSoftColor)
+        if (accentCornerColor != null && accentPath != null && accentSoftPath != null && accentSoftColor != null) {
+            drawPath(accentPath, accentCornerColor)
+            drawPath(accentSoftPath, accentSoftColor)
+        }
     }
+}
 
 /**
  * Recessed Minecraft inventory slot frame with broken-pixel dark top/left teeth
- * and chipped stone bottom/right highlight blocks.
+ * and chipped stone bottom/right highlight blocks (cached via [drawWithCache]).
  */
 fun Modifier.pixelInsetSlot(
     fillColor: Color = McStoneSlot,
     pixelSize: Dp = 2.dp,
     outerColor: Color = McObsidianInk
-): Modifier = this
-    .background(fillColor, RectangleShape)
-    .drawWithContent {
-        drawContent()
-        val p = pixelSize.toPx()
-        val w = size.width
-        val h = size.height
-        val step = p * 2.2f
-        val seed = ((w.toInt() + h.toInt()) % 113) + 19
-        var i = 0
-        var x = p * 0.5f
-        while (x < w - p * 0.5f) {
-            val ht = pixelHash(i, 1, seed) % 100
-            val hb = pixelHash(i, 2, seed) % 100
-            val sw = (if (ht % 2 == 0) p * 1.65f else p * 1.1f).coerceAtMost(w - x)
-            if (ht > 20) {
-                drawRect(color = outerColor, topLeft = Offset(x, 0f), size = Size(sw, p))
-            }
-            if (hb > 24) {
-                drawRect(color = McBevelHighlight.copy(alpha = 0.72f), topLeft = Offset(x, h - p), size = Size(sw, p))
-            }
-            x += step
-            i++
+): Modifier = this.drawWithCache {
+    val p = pixelSize.toPx()
+    val w = size.width
+    val h = size.height
+    val step = p * 2.2f
+    val seed = ((w.toInt() + h.toInt()) % 113) + 19
+    val outerPath = Path()
+    val highlightPath = Path()
+
+    var i = 0
+    var x = p * 0.5f
+    while (x < w - p * 0.5f) {
+        val ht = pixelHash(i, 1, seed) % 100
+        val hb = pixelHash(i, 2, seed) % 100
+        val sw = (if (ht % 2 == 0) p * 1.65f else p * 1.1f).coerceAtMost(w - x)
+        if (ht > 20) {
+            outerPath.addRect(Rect(x, 0f, x + sw, p))
         }
-        i = 0
-        var y = p * 0.5f
-        while (y < h - p * 0.5f) {
-            val hl = pixelHash(i, 3, seed) % 100
-            val hr = pixelHash(i, 4, seed) % 100
-            val sh = (if (hl % 2 == 0) p * 1.6f else p * 1.1f).coerceAtMost(h - y)
-            if (hl > 22) {
-                drawRect(color = outerColor, topLeft = Offset(0f, y), size = Size(p, sh))
-            }
-            if (hr > 26) {
-                drawRect(color = McBevelHighlight.copy(alpha = 0.70f), topLeft = Offset(w - p, y), size = Size(p, sh))
-            }
-            y += step
-            i++
+        if (hb > 24) {
+            highlightPath.addRect(Rect(x, h - p, x + sw, h))
         }
+        x += step
+        i++
     }
+    i = 0
+    var y = p * 0.5f
+    while (y < h - p * 0.5f) {
+        val hl = pixelHash(i, 3, seed) % 100
+        val hr = pixelHash(i, 4, seed) % 100
+        val sh = (if (hl % 2 == 0) p * 1.6f else p * 1.1f).coerceAtMost(h - y)
+        if (hl > 22) {
+            outerPath.addRect(Rect(0f, y, p, y + sh))
+        }
+        if (hr > 26) {
+            highlightPath.addRect(Rect(w - p, y, w, y + sh))
+        }
+        y += step
+        i++
+    }
+    val highlightColor = McBevelHighlight.copy(alpha = 0.71f)
+
+    onDrawWithContent {
+        drawRect(color = fillColor)
+        drawContent()
+        drawPath(outerPath, outerColor)
+        drawPath(highlightPath, highlightColor)
+    }
+}
 
 /**
  * Snapshot event fired when the song bar is slid down to close, spawning blocky
@@ -754,99 +1036,114 @@ fun MinecraftWorldBackground(
             .fillMaxSize()
             .background(palette.primarySurface)
     ) {
+        // Static tiled stone grid + aurora gradients cached once per size/palette change
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .drawWithCache {
+                    val w = size.width
+                    val h = size.height
+                    val tileSize = 44.dp.toPx()
+                    val cols = (w / tileSize).toInt() + 2
+                    val rows = (h / tileSize).toInt() + 2
+                    val mortarSize = 2f
+                    val oreSize = 6.dp.toPx()
+
+                    val verticalWash = Brush.verticalGradient(
+                        0.0f to palette.accent.copy(alpha = if (palette.isExtracted) 0.34f else 0.20f),
+                        0.34f to palette.secondaryAccent.copy(alpha = if (palette.isExtracted) 0.16f else 0.06f),
+                        0.68f to palette.tertiaryAccent.copy(alpha = if (palette.isExtracted) 0.10f else 0.03f),
+                        1.0f to McObsidianInk.copy(alpha = 0.72f)
+                    )
+                    val topGlow = Brush.radialGradient(
+                        colors = listOf(
+                            palette.accent.copy(alpha = if (palette.isExtracted) 0.28f else 0.14f),
+                            Color.Transparent
+                        ),
+                        center = Offset(w * 0.18f, h * 0.14f),
+                        radius = maxOf(w, h) * 0.58f
+                    )
+                    val bottomGlow = Brush.radialGradient(
+                        colors = listOf(
+                            palette.secondaryAccent.copy(alpha = if (palette.isExtracted) 0.24f else 0.10f),
+                            Color.Transparent
+                        ),
+                        center = Offset(w * 0.88f, h * 0.62f),
+                        radius = maxOf(w, h) * 0.55f
+                    )
+
+                    val mortarPath = Path()
+                    val oreAccentPath = Path()
+                    val oreSecondaryPath = Path()
+                    val oreTertiaryPath = Path()
+                    for (r in 0 until rows) {
+                        for (c in 0 until cols) {
+                            val hashIdx = ((r * 31 + c * 17) and 0x7FFFFFFF) % blockSpecs.size
+                            val n = blockSpecs[hashIdx]
+                            val x = c * tileSize
+                            val y = r * tileSize
+                            mortarPath.addRect(Rect(x, y + tileSize - mortarSize, x + tileSize, y + tileSize))
+                            mortarPath.addRect(Rect(x + tileSize - mortarSize, y, x + tileSize, y + tileSize))
+                            if (n > 0.88f) {
+                                val ox = x + tileSize * 0.28f
+                                val oy = y + tileSize * 0.35f
+                                when {
+                                    n > 0.96f -> oreSecondaryPath.addRect(Rect(ox, oy, ox + oreSize, oy + oreSize))
+                                    n > 0.92f -> oreAccentPath.addRect(Rect(ox, oy, ox + oreSize, oy + oreSize))
+                                    else -> oreTertiaryPath.addRect(Rect(ox, oy, ox + oreSize, oy + oreSize))
+                                }
+                            }
+                        }
+                    }
+
+                    onDrawBehind {
+                        for (r in 0 until rows) {
+                            for (c in 0 until cols) {
+                                val hashIdx = ((r * 31 + c * 17) and 0x7FFFFFFF) % blockSpecs.size
+                                val n = blockSpecs[hashIdx]
+                                val shade = 0.04f + n * 0.07f
+                                val brickColor = if (r == 0) {
+                                    palette.accent.copy(alpha = 0.14f + n * 0.10f)
+                                } else if (n > 0.72f) {
+                                    palette.elevatedSurface.copy(alpha = (shade * 6.0f).coerceAtMost(0.56f))
+                                } else {
+                                    palette.cardSurface.copy(alpha = (shade * 5.2f).coerceAtMost(0.45f))
+                                }
+                                drawRect(
+                                    color = brickColor,
+                                    topLeft = Offset(c * tileSize, r * tileSize),
+                                    size = Size(tileSize - mortarSize, tileSize - mortarSize)
+                                )
+                            }
+                        }
+                        drawPath(mortarPath, McObsidianInk.copy(alpha = 0.26f))
+                        drawPath(oreSecondaryPath, palette.secondaryAccent.copy(alpha = 0.32f))
+                        drawPath(oreAccentPath, palette.accent.copy(alpha = 0.30f))
+                        drawPath(oreTertiaryPath, palette.tertiaryAccent.copy(alpha = 0.26f))
+                        drawRect(brush = verticalWash)
+                        drawRect(brush = topGlow)
+                        drawRect(brush = bottomGlow)
+                    }
+                }
+        )
+
+        // Lightweight particle-only layer (only 22 tiny squares redrawn per frame)
         Canvas(modifier = Modifier.fillMaxSize()) {
             val w = size.width
             val h = size.height
-            val tileSize = 44.dp.toPx()
-            val cols = (w / tileSize).toInt() + 2
-            val rows = (h / tileSize).toInt() + 2
-
-            // Base dynamic biome-tinted brick grid texture
-            for (r in 0 until rows) {
-                for (c in 0 until cols) {
-                    val hashIdx = ((r * 31 + c * 17) and 0x7FFFFFFF) % blockSpecs.size
-                    val n = blockSpecs[hashIdx]
-                    val x = c * tileSize
-                    val y = r * tileSize
-                    val shade = 0.04f + n * 0.07f
-                    val brickColor = if (r == 0) {
-                        palette.accent.copy(alpha = 0.14f + n * 0.10f)
-                    } else if (n > 0.72f) {
-                        palette.elevatedSurface.copy(alpha = (shade * 6.0f).coerceAtMost(0.56f))
-                    } else {
-                        palette.cardSurface.copy(alpha = (shade * 5.2f).coerceAtMost(0.45f))
-                    }
-                    drawRect(
-                        color = brickColor,
-                        topLeft = Offset(x, y),
-                        size = Size(tileSize - 2f, tileSize - 2f)
-                    )
-                    // Subtle blocky mortar edge
-                    drawRect(
-                        color = McObsidianInk.copy(alpha = 0.30f),
-                        topLeft = Offset(x, y + tileSize - 2f),
-                        size = Size(tileSize, 2f)
-                    )
-                    drawRect(
-                        color = McObsidianInk.copy(alpha = 0.22f),
-                        topLeft = Offset(x + tileSize - 2f, y),
-                        size = Size(2f, tileSize)
-                    )
-                    // Vibrant cover-colored ore glints tucked inside blocks
-                    if (n > 0.88f) {
-                        val oreColor = when {
-                            n > 0.96f -> palette.secondaryAccent.copy(alpha = 0.32f)
-                            n > 0.92f -> palette.accent.copy(alpha = 0.30f)
-                            else -> palette.tertiaryAccent.copy(alpha = 0.26f)
-                        }
-                        drawRect(
-                            color = oreColor,
-                            topLeft = Offset(x + tileSize * 0.28f, y + tileSize * 0.35f),
-                            size = Size(6.dp.toPx(), 6.dp.toPx())
-                        )
-                    }
-                }
-            }
-
-            // Colorful atmospheric multi-stop aurora wash driven by the active album cover
-            drawRect(
-                brush = Brush.verticalGradient(
-                    0.0f to palette.accent.copy(alpha = if (palette.isExtracted) 0.34f else 0.20f),
-                    0.34f to palette.secondaryAccent.copy(alpha = if (palette.isExtracted) 0.16f else 0.06f),
-                    0.68f to palette.tertiaryAccent.copy(alpha = if (palette.isExtracted) 0.10f else 0.03f),
-                    1.0f to McObsidianInk.copy(alpha = 0.72f)
-                )
-            )
-            drawRect(
-                brush = Brush.radialGradient(
-                    colors = listOf(
-                        palette.accent.copy(alpha = if (palette.isExtracted) 0.28f else 0.14f),
-                        Color.Transparent
-                    ),
-                    center = Offset(w * 0.18f, h * 0.14f),
-                    radius = maxOf(w, h) * 0.58f
-                )
-            )
-            drawRect(
-                brush = Brush.radialGradient(
-                    colors = listOf(
-                        palette.secondaryAccent.copy(alpha = if (palette.isExtracted) 0.24f else 0.10f),
-                        Color.Transparent
-                    ),
-                    center = Offset(w * 0.88f, h * 0.62f),
-                    radius = maxOf(w, h) * 0.55f
-                )
-            )
-
-            // Floating square XP orbs / music specks tinted to the cover palette
-            particles.forEachIndexed { idx, (triple, bucket) ->
+            val t = elapsedSec
+            val swayPx = 8.dp.toPx()
+            val bigSz = 6.dp.toPx()
+            val smallSz = 4.dp.toPx()
+            for (idx in particles.indices) {
+                val (triple, bucket) = particles[idx]
                 val (bx, by, speed) = triple
-                val yFrac = ((by - elapsedSec * speed) % 1f + 1f) % 1f
-                val sway = sin(elapsedSec * 1.4f + idx * 1.3f) * 8.dp.toPx()
+                val yFrac = ((by - t * speed) % 1f + 1f) % 1f
+                val sway = sin(t * 1.4f + idx * 1.3f) * swayPx
                 val px = bx * w + sway
                 val py = yFrac * h
                 val twinkle = if (isPlaying) {
-                    0.30f + 0.48f * abs(sin(elapsedSec * 2.2f + idx * 0.9f))
+                    0.30f + 0.48f * abs(sin(t * 2.2f + idx * 0.9f))
                 } else {
                     0.20f
                 }
@@ -856,7 +1153,7 @@ fun MinecraftWorldBackground(
                     2 -> palette.secondaryAccent
                     else -> palette.tertiaryAccent
                 }
-                val sz = if (idx % 3 == 0) 6.dp.toPx() else 4.dp.toPx()
+                val sz = if (idx % 3 == 0) bigSz else smallSz
                 drawRect(
                     color = pColor.copy(alpha = twinkle),
                     topLeft = Offset(px, py),
@@ -930,7 +1227,9 @@ fun MinecraftBevelButton(
         contentAlignment = Alignment.Center
     ) {
         Box(
-            modifier = Modifier.offset(y = pressOffset.dp),
+            modifier = Modifier.graphicsLayer {
+                translationY = pressOffset * density
+            },
             contentAlignment = Alignment.Center,
             content = content
         )

@@ -21,6 +21,24 @@ data class Track(
     val effectiveSource: String get() = localFilePath?.takeIf { it.isNotBlank() } ?: streamUrl
 }
 
+data class AlbumSummary(
+    val id: String,
+    val name: String,
+    val artist: String = "",
+    val artworkUrl: String = "",
+    val year: String = "",
+    val songCount: Int = 0,
+    val language: String = "hindi"
+) {
+    val displayArtist: String get() = artist.ifBlank { "Various Artists" }
+}
+
+sealed interface AlbumShelfState {
+    data object Loading : AlbumShelfState
+    data class Ready(val albums: List<AlbumSummary>) : AlbumShelfState
+    data class Error(val message: String) : AlbumShelfState
+}
+
 data class PlaylistSummary(
     val id: Long,
     val name: String,
@@ -178,5 +196,6 @@ data class PlaybackState(
     val durationMs: Long = 0L,
     val shuffleEnabled: Boolean = false,
     val repeatMode: RepeatMode = RepeatMode.OFF,
+    val lastSkipDirection: Int = 1,
     val errorMessage: String? = null
 )

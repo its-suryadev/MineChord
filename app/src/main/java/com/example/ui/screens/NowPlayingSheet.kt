@@ -226,8 +226,8 @@ fun NowPlayingScreen(
     var showOptionsMenu by remember { mutableStateOf(false) }
     var dragPreviewFraction by remember { mutableStateOf<Float?>(null) }
 
-    // Track slide direction: +1 (Next) / -1 (Prev)
-    var slideDirection by remember { mutableIntStateOf(1) }
+    // Track slide direction synced globally from PlayerController (+1 Next slides left, -1 Prev slides right)
+    val slideDirection = if (playbackState.lastSkipDirection < 0) -1 else 1
 
     // Horizontal swipe drag feedback on hero album art
     var rawCoverDragX by remember { mutableFloatStateOf(0f) }
@@ -248,18 +248,9 @@ fun NowPlayingScreen(
     val dismissThresholdPx = with(density) { 82.dp.toPx() }
     val collapseDragDistancePx = with(density) { 360.dp.toPx() }
 
-    val triggerNext: () -> Unit = {
-        slideDirection = 1
-        onSkipNext()
-    }
-    val triggerPrev: () -> Unit = {
-        slideDirection = -1
-        onSkipPrevious()
-    }
-    val triggerQueueIndex: (Int) -> Unit = { idx ->
-        slideDirection = if (idx >= playbackState.queueIndex) 1 else -1
-        onPlayQueueIndex(idx)
-    }
+    val triggerNext: () -> Unit = { onSkipNext() }
+    val triggerPrev: () -> Unit = { onSkipPrevious() }
+    val triggerQueueIndex: (Int) -> Unit = { idx -> onPlayQueueIndex(idx) }
 
     BackHandler {
         when {
@@ -306,7 +297,7 @@ fun NowPlayingScreen(
         }
     }
 
-    val npBackdropLayer = rememberGraphicsLayer()
+    val npBackdropLayer: GraphicsLayer? = null
     var npOriginInRoot by remember { mutableStateOf(Offset.Zero) }
 
     // 100% opaque full-screen Now Playing song card (slides cleanly back down to song bar)
@@ -327,17 +318,11 @@ fun NowPlayingScreen(
             }
             .background(McBedrockBg)
     ) {
-        // Recorded backdrop layer: Minecraft world brick backdrop + subtle dimmed disc art
+        // Direct GPU-composited backdrop layer (no redundant offscreen pass for Android 9+ performance)
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .onGloballyPositioned { coords -> npOriginInRoot = coords.positionInRoot() }
-                .drawWithContent {
-                    npBackdropLayer.record {
-                        this@drawWithContent.drawContent()
-                    }
-                    drawLayer(npBackdropLayer)
-                }
         ) {
             AnimatedMeshBackground(
                 isPlaying = playbackState.isPlaying,
@@ -608,6 +593,7 @@ fun NowPlayingScreen(
                                             onToggleShuffle = onToggleShuffle,
                                             onCycleRepeat = onCycleRepeat,
                                             onToggleLike = { onToggleLike(track) },
+                                            onToggleOffline = { onToggleOffline(track) },
                                             onAddToPlaylist = { onAddToPlaylist(track) },
                                             onOpenQueue = { overlayMode = PlayerOverlayMode.QUEUE },
                                             onOpenOptions = { showOptionsMenu = true },
@@ -706,6 +692,7 @@ fun NowPlayingScreen(
                                                 onToggleShuffle = onToggleShuffle,
                                                 onCycleRepeat = onCycleRepeat,
                                                 onToggleLike = { onToggleLike(track) },
+                                                onToggleOffline = { onToggleOffline(track) },
                                                 onAddToPlaylist = { onAddToPlaylist(track) },
                                                 onOpenQueue = { overlayMode = PlayerOverlayMode.QUEUE },
                                                 onOpenOptions = { showOptionsMenu = true },
@@ -763,6 +750,7 @@ fun NowPlayingScreen(
                                                 onToggleShuffle = onToggleShuffle,
                                                 onCycleRepeat = onCycleRepeat,
                                                 onToggleLike = { onToggleLike(track) },
+                                                onToggleOffline = { onToggleOffline(track) },
                                                 onAddToPlaylist = { onAddToPlaylist(track) },
                                                 onOpenQueue = { overlayMode = PlayerOverlayMode.QUEUE },
                                                 onOpenOptions = { showOptionsMenu = true },
@@ -905,9 +893,6 @@ private fun CinematicHeroArtCard(
             }
         }
     }
-    val pulse = 0.5f + 0.5f * kotlin.math.sin(glowPhase * 1.45f)
-    val floatY = kotlin.math.sin(glowPhase * 1.05f) * 3f
-
     Box(
         modifier = cardModifier
             .aspectRatio(1f)
@@ -933,6 +918,7 @@ private fun CinematicHeroArtCard(
                 )
             }
             .graphicsLayer {
+                val floatY = kotlin.math.sin(glowPhase * 1.05f) * 3f
                 scaleX = playScale
                 scaleY = playScale
                 translationX = animatedDragX * 0.42f
@@ -949,6 +935,7 @@ private fun CinematicHeroArtCard(
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
+                    val pulse = 0.5f + 0.5f * kotlin.math.sin(glowPhase * 1.45f)
                     val gScale = 1.06f + 0.05f * pulse * glowActivity
                     scaleX = gScale
                     scaleY = gScale
@@ -971,19 +958,19 @@ private fun CinematicHeroArtCard(
             transitionSpec = {
                 val dir = slideDirection
                 (slideInHorizontally(
-                    initialOffsetX = { w -> dir * (w * 0.55f).toInt() },
-                    animationSpec = tween(380, easing = FastOutSlowInEasing)
+                    initialOffsetX = { w -> dir * (w * 0.92f).toInt() },
+                    animationSpec = spring(dampingRatio = 0.84f, stiffness = Spring.StiffnessMediumLow)
                 ) + scaleIn(
-                    initialScale = 0.91f,
-                    animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow)
-                ) + fadeIn(tween(260))) togetherWith
+                    initialScale = 0.90f,
+                    animationSpec = spring(dampingRatio = 0.80f, stiffness = Spring.StiffnessMediumLow)
+                ) + fadeIn(tween(220))) togetherWith
                     (slideOutHorizontally(
-                        targetOffsetX = { w -> -dir * (w * 0.55f).toInt() },
-                        animationSpec = tween(310, easing = FastOutSlowInEasing)
+                        targetOffsetX = { w -> -dir * (w * 0.92f).toInt() },
+                        animationSpec = tween(250, easing = FastOutSlowInEasing)
                     ) + scaleOut(
-                        targetScale = 0.91f,
-                        animationSpec = tween(300)
-                    ) + fadeOut(tween(200)))
+                        targetScale = 0.88f,
+                        animationSpec = tween(240)
+                    ) + fadeOut(tween(180)))
             },
             label = "heroArtSlide"
         ) { currentTrack ->
@@ -1163,6 +1150,7 @@ private fun ControlsGlassCard(
     onToggleShuffle: () -> Unit,
     onCycleRepeat: () -> Unit,
     onToggleLike: () -> Unit,
+    onToggleOffline: () -> Unit = {},
     onAddToPlaylist: () -> Unit,
     onOpenQueue: () -> Unit,
     onOpenOptions: () -> Unit,
@@ -1244,6 +1232,27 @@ private fun ControlsGlassCard(
                 }
 
                 Spacer(modifier = Modifier.width(6.dp))
+
+                IconButton(
+                    onClick = onToggleOffline,
+                    modifier = Modifier.testTag("np_download_btn")
+                ) {
+                    if (downloadStatus is DownloadStatus.Downloading) {
+                        CircularProgressIndicator(
+                            progress = { downloadStatus.progress.coerceIn(0f, 1f) },
+                            color = palette.accentHighlight,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    } else {
+                        Icon(
+                            imageVector = if (isOfflineSaved) Icons.Rounded.DownloadDone else Icons.Rounded.Download,
+                            contentDescription = if (isOfflineSaved) "Saved offline with lyrics" else "Download song with lyrics",
+                            tint = if (isOfflineSaved) palette.accentHighlight else Color.White.copy(alpha = 0.85f),
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
 
                 BurstHeartButton(
                     isLiked = isLiked,
@@ -1535,7 +1544,10 @@ private fun InlineSyncedLyricsColumn(
                                 verticalArrangement = Arrangement.spacedBy(18.dp),
                                 modifier = Modifier.fillMaxSize()
                             ) {
-                                itemsIndexed(lyricsState.lines) { idx, line ->
+                                itemsIndexed(
+                                    items = lyricsState.lines,
+                                    key = { idx, line -> "inline_${idx}_${line.timeMs}" }
+                                ) { idx, line ->
                                     val displayText = if (showOriginalLyrics) line.originalText else line.text
                                     WordByWordLyricLineRow(
                                         text = displayText,
@@ -1843,7 +1855,10 @@ private fun AppleMusicFullLyricsGlassView(
                             verticalArrangement = Arrangement.spacedBy(24.dp),
                             modifier = Modifier.fillMaxSize()
                         ) {
-                            itemsIndexed(lyricsState.lines) { index, line ->
+                            itemsIndexed(
+                                items = lyricsState.lines,
+                                key = { index, line -> "full_${index}_${line.timeMs}" }
+                            ) { index, line ->
                                 val displayText = if (showOriginalLyrics) line.originalText else line.text
                                 WordByWordLyricLineRow(
                                     text = displayText,
@@ -2111,7 +2126,7 @@ private fun SongOptionsBlurSheet(
     glassBlurLevel: GlassBlurLevel,
     sleepTimerRemainingSec: Int?,
     sleepTimerEndOfTrack: Boolean,
-    backdropLayer: GraphicsLayer,
+    backdropLayer: GraphicsLayer? = null,
     backdropOriginInRoot: Offset,
     onDismiss: () -> Unit,
     onToggleOffline: () -> Unit,

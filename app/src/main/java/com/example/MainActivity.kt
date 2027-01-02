@@ -24,4 +24,16 @@ class MainActivity : ComponentActivity() {
             SargamApp(viewModel = viewModel)
         }
     }
+
+    override fun onStart() {
+        super.onStart()
+        (application as? SargamApplication)?.playerController?.setAppInForeground(true)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (!isChangingConfigurations) {
+            (application as? SargamApplication)?.playerController?.setAppInForeground(false)
+        }
+    }
 }

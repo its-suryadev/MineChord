@@ -31,6 +31,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Album
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Shuffle
@@ -64,6 +66,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import com.example.data.model.AlbumSummary
 import com.example.data.model.PlaybackState
 import com.example.data.model.ShelfState
 import com.example.data.model.Track
@@ -111,6 +114,8 @@ fun ArtistAlbumScreen(
     onAddToQueue: (Track) -> Unit,
     onAddToPlaylist: (Track) -> Unit,
     onToggleOffline: (Track) -> Unit,
+    albumDownloadProgress: Map<String, Pair<Int, Int>> = emptyMap(),
+    onDownloadTracks: (String, String, List<Track>) -> Unit = { _, _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val palette = LocalRetroPalette.current
@@ -349,6 +354,82 @@ fun ArtistAlbumScreen(
                                     }
                                 }
                             }
+
+                            val downloadKey = selectedAlbumName?.let { "artist_${artistName}_$it" }
+                                ?: "artist_$artistName"
+                            val downloadLabel = selectedAlbumName ?: artistName
+                            val activeProgress = albumDownloadProgress[downloadKey]
+                            val allSaved = displayedTracks.isNotEmpty() && displayedTracks.all { it.id in offlineIds }
+                            Spacer(modifier = Modifier.height(10.dp))
+                            MinecraftBevelButton(
+                                onClick = {
+                                    if (activeProgress == null) {
+                                        onDownloadTracks(downloadKey, downloadLabel, displayedTracks)
+                                    }
+                                },
+                                fillColor = if (allSaved) McStoneSlot else McStoneElevated,
+                                highlightColor = if (allSaved) McXpLime else McDiamondCyan,
+                                shadowColor = McBevelShadow,
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("artist_download_album_btn")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 18.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    when {
+                                        activeProgress != null -> {
+                                            CircularProgressIndicator(
+                                                color = McDiamondCyan,
+                                                strokeWidth = 2.dp,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Text(
+                                                text = "SAVING ${activeProgress.first}/${activeProgress.second}",
+                                                style = MaterialTheme.typography.labelLarge.copy(
+                                                    fontFamily = MonoFontFamily,
+                                                    fontWeight = FontWeight.Bold
+                                                ),
+                                                color = McDiamondCyan
+                                            )
+                                        }
+                                        allSaved -> {
+                                            Icon(
+                                                imageVector = Icons.Rounded.DownloadDone,
+                                                contentDescription = null,
+                                                tint = McXpLime,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Text(
+                                                text = "SAVED (+ LYRICS)",
+                                                style = MaterialTheme.typography.labelLarge.copy(
+                                                    fontFamily = MonoFontFamily,
+                                                    fontWeight = FontWeight.Bold
+                                                ),
+                                                color = McXpLime
+                                            )
+                                        }
+                                        else -> {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Download,
+                                                contentDescription = null,
+                                                tint = McDiamondCyan,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Text(
+                                                text = if (selectedAlbumName != null) "DOWNLOAD ALBUM" else "DOWNLOAD ALL",
+                                                style = MaterialTheme.typography.labelLarge.copy(
+                                                    fontFamily = MonoFontFamily,
+                                                    fontWeight = FontWeight.Bold
+                                                ),
+                                                color = McWoolWhite
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -547,6 +628,428 @@ fun ArtistAlbumScreen(
                                     isLiked = track.id in likedIds,
                                     isOfflineSaved = track.id in offlineIds,
                                     onPlay = { onPlayTrack(track, displayedTracks) },
+                                    onToggleLike = { onToggleLike(track) },
+                                    onAddToQueue = { onAddToQueue(track) },
+                                    onAddToPlaylist = { onAddToPlaylist(track) },
+                                    onToggleOffline = { onToggleOffline(track) },
+                                    modifier = Modifier
+                                        .padding(horizontal = 18.dp)
+                                        .animateItem()
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun AlbumDetailScreen(
+    album: AlbumSummary,
+    tracksState: ShelfState,
+    playbackState: PlaybackState,
+    likedIds: Set<String>,
+    offlineIds: Set<String>,
+    albumDownloadProgress: Map<String, Pair<Int, Int>>,
+    onBack: () -> Unit,
+    onRetry: () -> Unit,
+    onPlayTrack: (Track, List<Track>) -> Unit,
+    onToggleLike: (Track) -> Unit,
+    onAddToQueue: (Track) -> Unit,
+    onAddToPlaylist: (Track) -> Unit,
+    onToggleOffline: (Track) -> Unit,
+    onDownloadAlbum: (String, String, List<Track>) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    BackHandler(onBack = onBack)
+
+    val tracks = (tracksState as? ShelfState.Ready)?.tracks.orEmpty()
+    val heroArtwork = remember(album.artworkUrl, tracks) {
+        album.artworkUrl.ifBlank { tracks.firstOrNull { it.artworkUrl.isNotBlank() }?.artworkUrl.orEmpty() }
+    }
+    val albumKey = remember(album.id, album.name) { "album_${album.id.ifBlank { album.name.hashCode() }}" }
+    val activeProgress = albumDownloadProgress[albumKey]
+    val allSaved = tracks.isNotEmpty() && tracks.all { it.id in offlineIds }
+
+    MinecraftWorldBackground(
+        isPlaying = playbackState.isPlaying,
+        modifier = modifier
+            .fillMaxSize()
+            .testTag("album_detail_screen")
+    ) {
+        val resolvedHero = remember(heroArtwork) { resolveArtworkModel(heroArtwork) }
+        if (resolvedHero != null) {
+            AsyncImage(
+                model = resolvedHero,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        alpha = 0.26f
+                        scaleX = 1.14f
+                        scaleY = 1.14f
+                    }
+            )
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        0.00f to McObsidianInk.copy(alpha = 0.52f),
+                        0.42f to Color(0xFF0E1310).copy(alpha = 0.82f),
+                        1.00f to McObsidianInk.copy(alpha = 0.96f)
+                    )
+                )
+        )
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                IconButton(
+                    onClick = onBack,
+                    modifier = Modifier.testTag("album_detail_back_btn")
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = "Back",
+                        tint = Color.White
+                    )
+                }
+
+                Text(
+                    text = "ALBUM",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        letterSpacing = 1.8.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        fontFamily = MonoFontFamily
+                    ),
+                    color = Color.White.copy(alpha = 0.72f)
+                )
+
+                Spacer(modifier = Modifier.size(48.dp))
+            }
+
+            LazyColumn(
+                contentPadding = PaddingValues(bottom = 36.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                item(key = "album_hero") {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(172.dp)
+                                .pixelBevelBorder(
+                                    fillColor = McStonePanel,
+                                    outerColor = McObsidianInk,
+                                    highlightColor = McXpLime,
+                                    shadowColor = McBevelShadow,
+                                    pixelSize = 3.dp,
+                                    steppedCorners = true,
+                                    accentCornerColor = McDiamondCyan,
+                                    pixelNotches = true
+                                )
+                                .padding(6.dp)
+                        ) {
+                            AlbumArtwork(
+                                url = heroArtwork,
+                                contentDescription = "${album.name} cover art",
+                                cornerRadius = 0.dp,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(14.dp))
+
+                        Text(
+                            text = album.name,
+                            style = MaterialTheme.typography.headlineMedium.copy(
+                                fontSize = 23.sp,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = McWoolWhite,
+                            textAlign = TextAlign.Center,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+
+                        Spacer(modifier = Modifier.height(4.dp))
+
+                        Text(
+                            text = album.artist.ifBlank { "Various Artists" },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = McDiamondCyan,
+                            textAlign = TextAlign.Center,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+
+                        Spacer(modifier = Modifier.height(4.dp))
+
+                        Text(
+                            text = buildString {
+                                if (album.year.isNotBlank()) {
+                                    append(album.year)
+                                    append(" · ")
+                                }
+                                val count = if (tracks.isNotEmpty()) tracks.size else album.songCount
+                                if (count > 0) {
+                                    append("$count ${if (count == 1) "song" else "songs"}")
+                                } else {
+                                    append("Album")
+                                }
+                            },
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
+                            color = McXpLime
+                        )
+
+                        if (tracks.isNotEmpty()) {
+                            Spacer(modifier = Modifier.height(16.dp))
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                MinecraftBevelButton(
+                                    onClick = { onPlayTrack(tracks.first(), tracks) },
+                                    isAccent = true,
+                                    fillColor = McGrassGreen,
+                                    highlightColor = McGrassHighlight,
+                                    shadowColor = McGrassShadow,
+                                    modifier = Modifier
+                                        .height(48.dp)
+                                        .testTag("album_play_all_btn")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 18.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.PlayArrow,
+                                            contentDescription = null,
+                                            tint = McWoolWhite,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                        Text(
+                                            text = "PLAY ALL",
+                                            style = MaterialTheme.typography.labelLarge.copy(
+                                                fontFamily = MonoFontFamily,
+                                                fontWeight = FontWeight.Bold
+                                            ),
+                                            color = McWoolWhite
+                                        )
+                                    }
+                                }
+
+                                MinecraftBevelButton(
+                                    onClick = {
+                                        val shuffled = tracks.shuffled()
+                                        onPlayTrack(shuffled.first(), shuffled)
+                                    },
+                                    fillColor = McStoneElevated,
+                                    modifier = Modifier
+                                        .height(48.dp)
+                                        .testTag("album_shuffle_btn")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 16.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Shuffle,
+                                            contentDescription = null,
+                                            tint = McDiamondCyan,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Text(
+                                            text = "SHUFFLE",
+                                            style = MaterialTheme.typography.labelLarge.copy(
+                                                fontFamily = MonoFontFamily,
+                                                fontWeight = FontWeight.Bold
+                                            ),
+                                            color = McWoolWhite
+                                        )
+                                    }
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(10.dp))
+
+                            MinecraftBevelButton(
+                                onClick = {
+                                    if (activeProgress == null) {
+                                        onDownloadAlbum(albumKey, album.name, tracks)
+                                    }
+                                },
+                                fillColor = if (allSaved) McStoneSlot else McStoneElevated,
+                                highlightColor = if (allSaved) McXpLime else McDiamondCyan,
+                                shadowColor = McBevelShadow,
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("album_download_all_btn")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 20.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    when {
+                                        activeProgress != null -> {
+                                            CircularProgressIndicator(
+                                                color = McDiamondCyan,
+                                                strokeWidth = 2.dp,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Text(
+                                                text = "DOWNLOADING ${activeProgress.first}/${activeProgress.second}",
+                                                style = MaterialTheme.typography.labelLarge.copy(
+                                                    fontFamily = MonoFontFamily,
+                                                    fontWeight = FontWeight.Bold
+                                                ),
+                                                color = McDiamondCyan
+                                            )
+                                        }
+                                        allSaved -> {
+                                            Icon(
+                                                imageVector = Icons.Rounded.DownloadDone,
+                                                contentDescription = null,
+                                                tint = McXpLime,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Text(
+                                                text = "ALBUM SAVED (+ LYRICS)",
+                                                style = MaterialTheme.typography.labelLarge.copy(
+                                                    fontFamily = MonoFontFamily,
+                                                    fontWeight = FontWeight.Bold
+                                                ),
+                                                color = McXpLime
+                                            )
+                                        }
+                                        else -> {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Download,
+                                                contentDescription = null,
+                                                tint = McDiamondCyan,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Text(
+                                                text = "SAVE ALBUM (48K)",
+                                                style = MaterialTheme.typography.labelLarge.copy(
+                                                    fontFamily = MonoFontFamily,
+                                                    fontWeight = FontWeight.Bold
+                                                ),
+                                                color = McWoolWhite
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                when (tracksState) {
+                    is ShelfState.Loading -> {
+                        item(key = "album_loading") {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 48.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                CircularProgressIndicator(color = McXpLime, strokeWidth = 2.5.dp)
+                            }
+                        }
+                    }
+
+                    is ShelfState.Error -> {
+                        item(key = "album_error") {
+                            BlurGlassSurface(
+                                cornerRadius = 0.dp,
+                                tintAlpha = 0.94f,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 20.dp)
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(20.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Text(
+                                        text = tracksState.message,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = McWoolWhite.copy(alpha = 0.85f),
+                                        textAlign = TextAlign.Center
+                                    )
+                                    MinecraftBevelButton(
+                                        onClick = onRetry,
+                                        isAccent = true,
+                                        modifier = Modifier.height(48.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 16.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Icon(Icons.Rounded.Refresh, contentDescription = null, tint = McWoolWhite, modifier = Modifier.size(18.dp))
+                                            Text("RETRY", style = MaterialTheme.typography.labelLarge.copy(fontFamily = MonoFontFamily), color = McWoolWhite)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    is ShelfState.Ready -> {
+                        if (tracks.isEmpty()) {
+                            item(key = "album_empty") {
+                                Text(
+                                    text = "No songs found in this album.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = Color.White.copy(alpha = 0.68f),
+                                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 20.dp)
+                                )
+                            }
+                        } else {
+                            item(key = "album_tracklist_header") {
+                                Text(
+                                    text = "Tracklist",
+                                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                                    color = Color.White,
+                                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)
+                                )
+                            }
+                            itemsIndexed(tracks, key = { idx, t -> "album_${idx}_${t.id}" }) { _, track ->
+                                TrackListRow(
+                                    track = track,
+                                    isCurrent = playbackState.currentTrack?.id == track.id,
+                                    isPlaying = playbackState.isPlaying && playbackState.currentTrack?.id == track.id,
+                                    isLiked = track.id in likedIds,
+                                    isOfflineSaved = track.id in offlineIds,
+                                    onPlay = { onPlayTrack(track, tracks) },
                                     onToggleLike = { onToggleLike(track) },
                                     onAddToQueue = { onAddToQueue(track) },
                                     onAddToPlaylist = { onAddToPlaylist(track) },

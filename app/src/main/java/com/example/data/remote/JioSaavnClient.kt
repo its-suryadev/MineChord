@@ -1,6 +1,7 @@
 package com.example.data.remote
 
 import com.example.data.local.SettingsStore
+import com.example.data.model.AlbumSummary
 import com.example.data.model.Track
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -46,17 +47,123 @@ class JioSaavnClient(
         }
     }
 
+    suspend fun searchAlbums(
+        baseUrl: String,
+        query: String,
+        limit: Int = 14
+    ): Result<List<AlbumSummary>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleanBase = SettingsStore.normalizeBaseUrl(baseUrl)
+            val encoded = URLEncoder.encode(query.trim(), "UTF-8")
+            val url = "$cleanBase/api/search/albums?query=$encoded&limit=$limit"
+            val request = Request.Builder()
+                .url(url)
+                .header("Accept", "application/json")
+                .build()
+
+            okHttpClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    throw IllegalStateException("API returned HTTP ${response.code}")
+                }
+                val body = response.body?.string().orEmpty()
+                if (body.isBlank()) {
+                    throw IllegalStateException("Empty album response")
+                }
+                parseAlbumsResponse(body)
+            }
+        }
+    }
+
+    suspend fun fetchAlbumTracks(
+        baseUrl: String,
+        album: AlbumSummary
+    ): Result<List<Track>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleanBase = SettingsStore.normalizeBaseUrl(baseUrl)
+            if (album.id.isNotBlank() && !album.id.startsWith("local_")) {
+                val encodedId = URLEncoder.encode(album.id.trim(), "UTF-8")
+                val url = "$cleanBase/api/albums?id=$encodedId"
+                val request = Request.Builder()
+                    .url(url)
+                    .header("Accept", "application/json")
+                    .build()
+                val fetched = runCatching {
+                    okHttpClient.newCall(request).execute().use { response ->
+                        if (!response.isSuccessful) return@use emptyList()
+                        val body = response.body?.string().orEmpty()
+                        if (body.isBlank()) return@use emptyList()
+                        val parsed = parseSongsResponse(body)
+                        parsed.map { t ->
+                            if (t.album.isBlank()) t.copy(album = album.name) else t
+                        }
+                    }
+                }.getOrDefault(emptyList())
+                if (fetched.isNotEmpty()) return@runCatching fetched
+            }
+            // Fallback search by album name + artist if /api/albums returns empty or isn't supported
+            val fallbackQuery = "${album.name} ${album.artist}".trim()
+            val searched = searchSongs(baseUrl, fallbackQuery, limit = 16).getOrThrow()
+            val normAlbum = normalizeSongTitle(album.name)
+            val exactMatches = searched.filter {
+                val candidate = normalizeSongTitle(it.album)
+                candidate.isNotBlank() && (candidate == normAlbum || candidate.contains(normAlbum) || normAlbum.contains(candidate))
+            }
+            if (exactMatches.isNotEmpty()) exactMatches else searched
+        }
+    }
+
+    private fun parseAlbumsResponse(rawJson: String): List<AlbumSummary> {
+        val root = JSONObject(rawJson)
+        val arr = root.optJSONObject("data")?.optJSONArray("results")
+            ?: root.optJSONObject("data")?.optJSONArray("albums")
+            ?: root.optJSONArray("data")
+            ?: root.optJSONArray("results")
+            ?: return emptyList()
+
+        val albums = mutableListOf<AlbumSummary>()
+        val seen = mutableSetOf<String>()
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val id = obj.optString("id").trim()
+            val name = decodeHtml(obj.optString("name").ifBlank { obj.optString("title") })
+            if (name.isBlank()) continue
+            val key = id.ifBlank { normalizeSongTitle(name) }
+            if (!seen.add(key)) continue
+            val artist = decodeHtml(extractArtist(obj)).takeIf { it != "Unknown Artist" }.orEmpty()
+            val artworkUrl = normalizeArtworkUrl(extractArtworkUrl(obj))
+            val year = obj.optString("year").takeIf { it != "null" }.orEmpty()
+            val songCount = obj.optInt("songCount", obj.optInt("playCount", 0).let { 0 })
+                .takeIf { it > 0 } ?: obj.optJSONArray("songs")?.length() ?: 0
+            val language = obj.optString("language").ifBlank { "hindi" }
+            albums.add(
+                AlbumSummary(
+                    id = id,
+                    name = name,
+                    artist = artist,
+                    artworkUrl = artworkUrl,
+                    year = year,
+                    songCount = songCount,
+                    language = language
+                )
+            )
+        }
+        return albums
+    }
+
     /**
      * Fetches real-time trending songs from the internet via public Apple Music Top Songs RSS
-     * (India + US charts), resolves playable streams via the configured JioSaavn API, and
-     * strictly deduplicates by track ID and normalized song title + primary artist.
+     * for the user's chosen country + song type/language(s), resolves playable streams via the
+     * configured JioSaavn API, and strictly deduplicates by track ID and normalized title + artist.
      */
     suspend fun fetchLiveInternetTrending(
         baseUrl: String,
-        targetCount: Int = 18
+        targetCount: Int = 18,
+        countryCode: String = "in",
+        languages: Set<String> = setOf("hindi")
     ): Result<List<Track>> = withContext(Dispatchers.IO) {
         runCatching {
-            val chartQueries = fetchAppleMusicTrendingQueries()
+            val cleanLangs = languages.map { it.trim().lowercase() }.filter { it.isNotBlank() }.toSet()
+            val chartQueries = fetchAppleMusicTrendingQueries(countryCode)
             val collected = mutableListOf<Track>()
             val seenIds = mutableSetOf<String>()
             val seenSongKeys = mutableSetOf<String>()
@@ -73,7 +180,34 @@ class JioSaavnClient(
                 return true
             }
 
-            // Resolve live chart entries in small parallel batches for fast Home load
+            // If user picked specific song types/languages (not "all"), prioritize those picks first
+            val useLangBoost = cleanLangs.isNotEmpty() && "all" !in cleanLangs
+            if (useLangBoost) {
+                val langQueries = cleanLangs.flatMap { lang ->
+                    when (lang) {
+                        "hindi" -> listOf("top hindi songs 2026", "latest bollywood hits")
+                        "english" -> listOf("top english songs 2026", "billboard hot 100 hits")
+                        "punjabi" -> listOf("trending punjabi songs 2026", "latest punjabi hits")
+                        "tamil" -> listOf("top tamil songs 2026", "latest kollywood hits")
+                        "telugu" -> listOf("top telugu songs 2026", "latest tollywood hits")
+                        "marathi" -> listOf("top marathi songs 2026")
+                        "bhojpuri" -> listOf("trending bhojpuri songs 2026")
+                        "haryanvi" -> listOf("trending haryanvi songs 2026")
+                        "malayalam" -> listOf("top malayalam songs 2026")
+                        "bengali" -> listOf("top bengali songs 2026")
+                        "korean" -> listOf("top kpop songs 2026", "trending korean songs")
+                        "spanish" -> listOf("top spanish songs 2026", "latin viral hits")
+                        else -> listOf("top $lang songs 2026")
+                    }
+                }
+                for (q in langQueries.take(6)) {
+                    if (collected.size >= targetCount) break
+                    val results = searchSongs(baseUrl, q, limit = 10).getOrNull().orEmpty()
+                    results.forEach { if (collected.size < targetCount) addUnique(it) }
+                }
+            }
+
+            // Resolve live Apple Music RSS chart entries for the selected country
             val batches = chartQueries.take(24).chunked(6)
             for (batch in batches) {
                 if (collected.size >= targetCount) break
@@ -96,14 +230,13 @@ class JioSaavnClient(
                 batchResults.filterNotNull().forEach { addUnique(it) }
             }
 
-            // Supplement only if RSS failed or returned fewer tracks than requested (India-first)
+            // Supplement only if RSS returned fewer tracks than requested
             if (collected.size < targetCount) {
                 val fallbackQueries = listOf(
                     "top hindi songs 2026",
                     "india viral hits",
-                    "latest bollywood chartbusters",
-                    "trending punjabi songs",
-                    "global top songs"
+                    "global top songs",
+                    "latest chartbusters"
                 )
                 for (q in fallbackQueries) {
                     if (collected.size >= targetCount) break
@@ -119,11 +252,98 @@ class JioSaavnClient(
         }
     }
 
-    private fun fetchAppleMusicTrendingQueries(): List<Pair<String, String>> {
-        val urls = listOf(
-            "https://rss.applemarketingtools.com/api/v2/in/music/most-played/30/songs.json",
-            "https://rss.applemarketingtools.com/api/v2/us/music/most-played/15/songs.json"
-        )
+    /**
+     * Fetches live Trending Albums using Apple Music Top Albums RSS for the user's selected
+     * country combined with language-targeted album search queries.
+     */
+    suspend fun fetchTrendingAlbums(
+        baseUrl: String,
+        countryCode: String = "in",
+        languages: Set<String> = setOf("hindi"),
+        limit: Int = 14
+    ): Result<List<AlbumSummary>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleanLangs = languages.map { it.trim().lowercase() }.filter { it.isNotBlank() }.toSet()
+            val collected = mutableListOf<AlbumSummary>()
+            val seen = mutableSetOf<String>()
+
+            fun addUnique(album: AlbumSummary) {
+                if (album.name.isBlank()) return
+                val key = album.id.ifBlank { normalizeSongTitle(album.name) }
+                if (seen.add(key)) collected.add(album)
+            }
+
+            // 1. Live Apple Music Top Albums RSS for selected country
+            val rssAlbums = fetchAppleMusicTrendingAlbumQueries(countryCode).take(12)
+            for (batch in rssAlbums.chunked(4)) {
+                if (collected.size >= limit) break
+                val resolved = coroutineScope {
+                    batch.map { (title, artist) ->
+                        async {
+                            val cleanTitle = cleanQueryPart(title)
+                            val primaryArtist = artist.split(",", "&", "feat.", "ft.").firstOrNull().orEmpty().trim()
+                            searchAlbums(baseUrl, "$cleanTitle $primaryArtist".trim(), limit = 2).getOrNull().orEmpty()
+                                .firstOrNull { it.name.isNotBlank() }
+                        }
+                    }.awaitAll()
+                }
+                resolved.filterNotNull().forEach(::addUnique)
+            }
+
+            // 2. Language-targeted trending album queries
+            val queries = if (cleanLangs.isNotEmpty() && "all" !in cleanLangs) {
+                cleanLangs.map { lang -> "trending $lang albums 2026" } + listOf("latest $countryCode hit albums")
+            } else {
+                listOf("trending bollywood albums 2026", "top english albums 2026", "viral hit albums 2026")
+            }
+            for (q in queries) {
+                if (collected.size >= limit) break
+                searchAlbums(baseUrl, q, limit = 10).getOrNull().orEmpty().forEach(::addUnique)
+            }
+
+            collected.take(limit)
+        }
+    }
+
+    private fun fetchAppleMusicTrendingAlbumQueries(countryCode: String): List<Pair<String, String>> {
+        val code = countryCode.trim().lowercase()
+        val urls = when (code) {
+            "global", "all", "" -> listOf(
+                "https://rss.applemarketingtools.com/api/v2/in/music/most-played/15/albums.json",
+                "https://rss.applemarketingtools.com/api/v2/us/music/most-played/15/albums.json"
+            )
+            "in" -> listOf(
+                "https://rss.applemarketingtools.com/api/v2/in/music/most-played/15/albums.json",
+                "https://rss.applemarketingtools.com/api/v2/us/music/most-played/10/albums.json"
+            )
+            else -> listOf(
+                "https://rss.applemarketingtools.com/api/v2/$code/music/most-played/15/albums.json",
+                "https://rss.applemarketingtools.com/api/v2/us/music/most-played/10/albums.json"
+            )
+        }
+        return fetchRssNameArtistPairs(urls)
+    }
+
+    private fun fetchAppleMusicTrendingQueries(countryCode: String = "in"): List<Pair<String, String>> {
+        val code = countryCode.trim().lowercase()
+        val urls = when (code) {
+            "global", "all", "" -> listOf(
+                "https://rss.applemarketingtools.com/api/v2/in/music/most-played/20/songs.json",
+                "https://rss.applemarketingtools.com/api/v2/us/music/most-played/20/songs.json"
+            )
+            "in" -> listOf(
+                "https://rss.applemarketingtools.com/api/v2/in/music/most-played/30/songs.json",
+                "https://rss.applemarketingtools.com/api/v2/us/music/most-played/15/songs.json"
+            )
+            else -> listOf(
+                "https://rss.applemarketingtools.com/api/v2/$code/music/most-played/25/songs.json",
+                "https://rss.applemarketingtools.com/api/v2/us/music/most-played/10/songs.json"
+            )
+        }
+        return fetchRssNameArtistPairs(urls)
+    }
+
+    private fun fetchRssNameArtistPairs(urls: List<String>): List<Pair<String, String>> {
         val regionLists: List<List<Pair<String, String>>> = urls.mapNotNull { url ->
             runCatching<List<Pair<String, String>>?> {
                 val req = Request.Builder()
@@ -214,13 +434,7 @@ class JioSaavnClient(
         track: Track,
         preferredQuality: String
     ): List<Pair<String, String>> = withContext(Dispatchers.IO) {
-        val priority = when (preferredQuality.lowercase()) {
-            "48kbps" -> listOf("48kbps", "96kbps", "12kbps", "160kbps", "320kbps")
-            "96kbps" -> listOf("96kbps", "48kbps", "160kbps", "320kbps", "12kbps")
-            "160kbps" -> listOf("160kbps", "96kbps", "48kbps", "320kbps", "12kbps")
-            "320kbps" -> listOf("320kbps", "160kbps", "96kbps", "48kbps", "12kbps")
-            else -> listOf("96kbps", "48kbps", "160kbps", "320kbps", "12kbps")
-        }
+        val priority = listOf("48kbps", "96kbps", "12kbps", "160kbps", "320kbps")
 
         val ordered = LinkedHashMap<String, String>()
 
